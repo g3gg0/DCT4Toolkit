@@ -8,7 +8,7 @@ function addFile(name,buffer,local=false) {
 if(typeof catalog!=="undefined") {
   for(const [name,encoded] of Object.entries(catalog)) {
     try {addFile(name,Uint8Array.from(atob(encoded),c=>c.charCodeAt(0)).buffer,true)}
-    catch(e){log(name+" · "+e.message,"HINWEIS")}
+    catch(e){log(name+" · "+e.message,"NOTICE")}
   }
 }
 // Shell entries contain header metadata only. They never enter the transport catalog.
@@ -28,7 +28,7 @@ function shellFilter(){
   const ids=new Set(entries().flatMap(file=>file.asics));
   if(loader?.asic!=null) ids.add(loader.asic);
   const choices=Array.from(ids).sort((a,b)=>a-b).map(id=>new Option("0x"+fmt(id,4),id));
-  picker.replaceChildren(new Option("Alle IDs",""),...choices);
+  picker.replaceChildren(new Option("All IDs",""),...choices);
   picker.disabled=loader?.asic!=null;
   picker.value=picker.disabled?String(loader.asic):previous;
   return picker.value===""?null:Number(picker.value);
@@ -39,13 +39,13 @@ el("shellUpp").onchange=()=>{
   renderFiles();
 };
 function candidateReason(file,id){
-  if(!file) return "Keine Treffer für diese Auswahl";
-  if(id==null) return "UPP-ID wählen oder am Telefon lesen";
-  if(!file.asics.includes(id)) return "UPP-ID weicht ab";
-  if(file.type===0xa0) return loader?.stage>0?"Second Boot abgeschlossen":"A0 · UPP-ID passt";
-  if(!loader?.config) return "A1 · UPP-ID passt, Flash-ID nach Second Boot prüfen";
+  if(!file) return "No matches for this selection";
+  if(id==null) return "Select a UPP ID or read it from the phone";
+  if(!file.asics.includes(id)) return "UPP ID does not match";
+  if(file.type===0xa0) return loader?.stage>0?"Second boot complete":"A0 · UPP ID matches";
+  if(!loader?.config) return "A1 · UPP ID matches; check the flash ID after second boot";
   const chip=loader.config.chips.find(c=>file.flash.has(c.id));
-  return chip?"A1 · UPP-ID und Flash-ID "+fmt(chip.id)+" passen":"A1 · Kein Treffer für die Flash-ID";
+  return chip?"A1 · UPP ID and flash ID "+fmt(chip.id)+" match":"A1 · No matching flash ID";
 }
 function renderFiles(){
   const picker=el("fia");
@@ -63,7 +63,7 @@ function renderFiles(){
     return loader.matches(file)||loader.pendingFile===file;
   });
   const groups=[];
-  for(const [kind,label] of [["second","A0 · Second Boot"],["flash","A1 · Flash-Loader"],["shell","TriX · Shell-Loader"]]){
+  for(const [kind,label] of [["second","A0 · Second Boot"],["flash","A1 · Flash Loader"],["shell","TriX · Shell Loader"]]){
     const filesInGroup=visible.filter(file=>file.kind===kind);
     if(!filesInGroup.length) continue;
     const group=document.createElement("optgroup");
@@ -79,12 +79,12 @@ function renderFiles(){
   if(visible.includes(old)) picker.value=old.key;
   else if(picker.options.length) picker.selectedIndex=0;
   set("summary",visible.length+" / "+files.length);
-  set("source",library.filter(f=>f.local).length+" TriX-Dateien lokal verfügbar · "+library.filter(f=>!f.local).length+" importiert");
+  set("source",library.filter(f=>f.local).length+" local TriX files available · "+library.filter(f=>!f.local).length+" imported");
   showFile();
 }
 function renderFileDetails(file){
-  const info=file?file.name+" · "+(file.size==null?"Fehlt":file.size+" B"):
-    "Keine passende Datei. Filter ändern oder weitere FIA importieren.";
+  const info=file?file.name+" · "+(file.size==null?"Missing":file.size+" B"):
+    "No matching file. Change the filters or import more FIA files.";
   set("fiaFileInfo",info+(file?.sections?"\n"+fmt(file.type,2)+" · Header "+file.end+" B":""));
   set("fiaHash",file?.sha256?"SHA-256 · "+file.sha256:"");
   const rows=el("fiaHeaderRows");
@@ -99,9 +99,9 @@ function renderFileDetails(file){
     row.insertCell().textContent=raw;
   }
   const known={
-    0xc2:["Plattformbezeichnung",()=>file.platform],
-    0xc3:["Algorithmusbezeichnung",()=>file.algorithm],
-    0xd4:["Unterstützte ASIC-IDs",()=>file.asics.map(id=>fmt(id,4)).join(" ")],
+    0xc2:["Platform Name",()=>file.platform],
+    0xc3:["Algorithm Name",()=>file.algorithm],
+    0xd4:["Supported ASIC IDs",()=>file.asics.map(id=>fmt(id,4)).join(" ")],
     0xd8:["Revision",bytes=>bytes.length===2?hex(bytes).replace(" ",""):""],
     0xdb:["Version",bytes=>bytes.length===3?Array.from(bytes,b=>fmt(b,2)).join("."):""]
   };
@@ -110,14 +110,14 @@ function renderFileDetails(file){
     addRow(field?field[0]:fmt(id,2),field?field[1](bytes):"",hex(bytes),id);
   }
   if(file.flash&&file.type===0xa1)
-    addRow("Flash-IDs",[...file.flash].map(id=>fmt(id)).join(" ")||"keine IDs nach TriX","");
+    addRow("Flash IDs",[...file.flash].map(id=>fmt(id)).join(" ")||"no IDs found by TriX","");
 }
 function canSimulateShell(item){
   return device instanceof EmulatedTwister && device.canSimulateShell(loader,item);
 }
 function showFile(){
   const f=selected();
-  button("load",loader?.stage===2?"A1 aktiv":loader?.stage===1?"A1 laden":"A0 laden");
+  button("load",loader?.stage===2?"A1 active":loader?.stage===1?"Load A1":"Load A0");
   const info=f?.kind==="shell"?f:null;
   el("load").disabled=busy||!(info?canSimulateShell(info):loader?.matches(f));
   el("saveFia").disabled=!f?.buffer;
@@ -125,16 +125,16 @@ function showFile(){
   shell.refresh();
 
   if(info){
-    const status=loader?.simulatedShell===info.name?"A1 · Shell simuliert":
-      canSimulateShell(info)?"Als 3rd Loader simulieren":"TriX · Shell-Loader · Dateiinformationen";
+    const status=loader?.simulatedShell===info.name?"A1 · Shell simulated":
+      canSimulateShell(info)?"Simulate as third loader":"TriX · Shell Loader · File Information";
     set("shellReason",status);
     set("hint",status);
     return;
   }
   const value=el("shellUpp").value;
-  set("shellReason",loader?.stage===2?"A1 aktiv":candidateReason(f,value===""?null:Number(value)));
-  set("hint",!loader?"Zuerst ASIC erkennen.":loader.stage===2?"Erneut erkennen startet eine neue Sitzung.":
-    loader.matches(f)?"Startet die gewählte Datei auf dem Telefon.":loader.stage===1?"A1 muss zu ASIC und Flash-ID passen.":"A0 muss zur ASIC-ID passen.");
+  set("shellReason",loader?.stage===2?"A1 active":candidateReason(f,value===""?null:Number(value)));
+  set("hint",!loader?"Detect the ASIC first.":loader.stage===2?"Detecting again starts a new session.":
+    loader.matches(f)?"Starts the selected file on the phone.":loader.stage===1?"A1 must match the ASIC and flash ID.":"A0 must match the ASIC ID.");
 }
 el("fia").onchange=showFile;
 el("search").oninput=renderFiles;
@@ -148,7 +148,7 @@ async function importFiles(files) {
   }
   el("search").value="";
   renderFiles();
-  log((library.length-count)+" FIA-Dateien importiert");
+  log((library.length-count)+" FIA files imported");
 }
 el("files").onchange=async e=>{
   await importFiles(Array.from(e.target.files));e.target.value="";
@@ -157,21 +157,21 @@ el("load").onclick=()=>{
   const f=selected();
   if(f?.kind==="shell"){
     if(!canSimulateShell(f)) return;
-    return run("Shell-Start simulieren",async()=>{
+    return run("Simulate shell startup",async()=>{
       device.simulateShell(loader,f);
       mode="Flash · A1 · Shell simuliert";
       el("search").value="";
-      log(f.name+" · A1-Start simuliert","OK");
+      log(f.name+" · A1 startup simulated","OK");
     });
   }
   if(!loader?.matches(f)) return;
-  return phoneAction("Übertrage "+f.name,async()=>{
+  return phoneAction("Transferring "+f.name,async()=>{
     const current=loader;
     await current.load(f,showLoaderStages);
-    if(loader!==current) throw Error("Loader-Sitzung gewechselt");
+    if(loader!==current) throw Error("Loader session changed");
     mode="Flash · "+fmt(f.type,2);
     el("search").value="";
-    log(f.name+" · Start bestätigt","OK");
+    log(f.name+" · startup confirmed","OK");
   });
 };
 
@@ -196,7 +196,7 @@ function showRow(){
     }
     return cell;
   });
-  set("shellChanges",previous?(changes.join("\n")||"Keine Änderungen"):"Erster Snapshot");
+  set("shellChanges",previous?(changes.join("\n")||"No changes"):"First snapshot");
   el("regs").replaceChildren(...cells.slice(0,17));
   el("hw").replaceChildren(...cells.slice(17));
 }
@@ -208,7 +208,7 @@ async function openTrace(file){
   if(!file) return;
   try {
     const next=parseTrace(await file.arrayBuffer());
-    if(!next.rows.length) throw Error("Puffer enthält keine Snapshots");
+    if(!next.rows.length) throw Error("Buffer contains no snapshots");
     trace=next;
     el("row").max=trace.rows.length-1;
     el("row").value=0;
@@ -237,18 +237,18 @@ window.addEventListener("drop",e=>{
 showRow();
 refresh();
 if(navigator.usb) {
-  set("foot","WebUSB bereit");
-  log("WebUSB verfügbar · "+library.length+" lokale FIA-Loader");
+  set("foot","WebUSB ready");
+  log("WebUSB available · "+library.length+" local FIA loaders");
   navigator.usb.addEventListener("disconnect",e=>{
     if(e.device!==device) return;
     device=io=null;
     invalidate("Offline");
-    log("USB-Gerät entfernt · Auswahl gespeichert","HINWEIS");
+    log("USB device removed · selection saved","NOTICE");
     refresh();
   });
   navigator.usb.addEventListener("connect",()=>restore().catch(error));
   restore().catch(error);
 } else {
-  set("foot","WebUSB fehlt");
-  error(Error("WebUSB fehlt. In Edge öffnen."));
+  set("foot","WebUSB unavailable");
+  error(Error("WebUSB unavailable. Open in Edge."));
 }

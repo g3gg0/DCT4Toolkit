@@ -35,7 +35,7 @@ function append(entry){
   for(const [tag,value] of [["time",entry.time],["b",entry.type],["span",entry.text]]){
     const node=document.createElement(tag);node.textContent=value;div.append(node);
   }
-  div.className=entry.type==="OK"?"good":["FEHLER","HINWEIS"].includes(entry.type)?"bad":"";
+  div.className=entry.type==="OK"?"good":["ERROR","NOTICE"].includes(entry.type)?"bad":"";
   const l=el("log"), bottom=l.scrollTop+l.clientHeight>=l.scrollHeight-32;
   l.append(div);
   if(l.children.length>500) l.firstChild.remove();
@@ -43,7 +43,7 @@ function append(entry){
 }
 function log(text,type="INFO"){
   const now=new Date();
-  const time=now.toLocaleTimeString("de-DE")+"."+String(now.getMilliseconds()).padStart(3,"0");
+  const time=now.toLocaleTimeString("en-GB")+"."+String(now.getMilliseconds()).padStart(3,"0");
   const entry={time,text,type};
   records.push(entry);
   if(records.length>3000) records.shift();
@@ -62,7 +62,7 @@ el("saveLog").onclick=()=>download("twister.log",records.map(r=>[r.time,r.type,r
 el("dismiss").onclick=()=>el("notice").hidden=true;
 function error(e) {
   const message=e.message||String(e);
-  log(message,"FEHLER");
+  log(message,"ERROR");
   set("error",message);el("notice").hidden=false;
   el("content").scrollTop=0;
 }
@@ -75,7 +75,7 @@ el("collapse").onclick=()=>{
   const mini=el("dock").offsetHeight<=40;
   document.body.style.setProperty("--dock",mini?"":"38px");
   el("collapse").style.transform=mini?"":"rotate(180deg)";
-  el("collapse").ariaLabel=mini?"Protokoll einklappen":"Protokoll ausklappen";
+  el("collapse").ariaLabel=mini?"Collapse log":"Expand log";
 };
 let active="box";
 function tab(name) {
@@ -104,36 +104,36 @@ el("auto").onchange=()=>prefs.save("auto",el("auto").checked);
 function explainLockbits(value) {
   const valid=/^[0-9A-F]{2}$/i.test(value);
   const bits=valid?parseInt(value,16).toString(2).padStart(8,"0"):"";
-  const lines=["AVR-Flash der Box · UFxBoot V2.2"];
+  const lines=["Box AVR flash · UFxBoot V2.2"];
   if(valid) {
     lines.push("0x"+value+" = "+bits+" · LB2/LB1 = "+bits.slice(-2));
     lines.push(bits.endsWith("11")?
-      "Die Lockbit-Prüfung lässt den Lesezugriff zu. Auslesen nicht getestet.":
-      "Der Bootloader sperrt das direkte Auslesen. Er erwartet LB2/LB1 = 11.");
-  } else lines.push("Noch kein Messwert. „Boxdaten lesen“ fragt die Lockbits ab.");
-  lines.push("", "CRC32 · Der Boxdump wurde für 128 Flashbytes mit dem 0x39-Export abgeglichen.");
+      "The lock-bit check allows reads. Readback has not been tested.":
+      "The bootloader blocks direct reads. It requires LB2/LB1 = 11.");
+  } else lines.push("No reading yet. Select Read box info to query the lock bits.");
+  lines.push("", "CRC32 · 128 bytes of flash from the box dump were checked against the 0x39 export.");
   el("lockLabel").title=el("lock").title=lines.join("\n");
   el("lock").setAttribute("aria-label",el("lock").title);
 }
 function explainFuses(value) {
-  const lines=["ATmega8A · 0 = programmiert"];
+  const lines=["ATmega8A · 0 = programmed"];
   if(/^[0-9A-F]{2} [0-9A-F]{2}$/i.test(value)) {
     const [lo,hi]=value.split(" ").map(x=>parseInt(x,16));
     const bits=x=>x.toString(2).padStart(8,"0");
     const size=2048>>((hi>>1)&3);
     const start="0x"+fmt(8192-size,4);
     lines.push("Low 0x"+value.slice(0,2)+" · "+bits(lo),
-      "Brown-out-Reset "+(lo&64?"aus":lo&128?"bei 2,7 V":"bei 4,0 V"),
+      "Brown-out-Reset "+(lo&64?"disabled":lo&128?"at 2.7 V":"at 4.0 V"),
       "CKSEL "+bits(lo).slice(4)+((lo&15)>=10?" · Quarz / Keramikresonator":""),
       "SUT "+bits(lo).slice(2,4)+" · CKOPT "+((hi>>4)&1)+
         ((lo&15)>=10 && !(hi&16)?" · voller Ausgangshub":""),
       "", "High 0x"+value.slice(3)+" · "+bits(hi),
-      "PC6 "+(hi&128?"als RESET":"als GPIO")+" · Watchdog "+(hi&64?"softwaregesteuert":"dauerhaft aktiv"),
-      "SPI-Programmierung "+(hi&32?"deaktiviert":"aktiviert"),
-      "EEPROM wird beim Chip Erase "+(hi&8?"gelöscht":"erhalten"),
-      "Bootbereich "+size+" Byte ab "+start+" (Byteadresse)",
-      "Reset startet "+(hi&1?"die Anwendung":"den Bootloader"));
-  } else lines.push("Noch kein Messwert. „Boxdaten lesen“ fragt die Fuses ab.");
+      "PC6 "+(hi&128?"as RESET":"as GPIO")+" · Watchdog "+(hi&64?"software-controlled":"always on"),
+      "SPI programming "+(hi&32?"disabled":"enabled"),
+      "Chip erase: "+(hi&8?"erases EEPROM":"preserves EEPROM"),
+      "Boot section: "+size+" bytes from "+start+" (byte address)",
+      "Reset starts "+(hi&1?"the application":"the bootloader"));
+  } else lines.push("No reading yet. Select Read box info to query the fuses.");
   el("fuseLabel").title=el("fuses").title=lines.join("\n");
   el("fuses").setAttribute("aria-label",el("fuses").title);
 }
@@ -141,7 +141,7 @@ explainFuses(null);
 explainLockbits(null);
 function update(data) {
   Object.assign(details,data);
-  if("sn" in data) el("sn").title=data.snBase==null?"":"Basis "+data.snBase+" + 65000 × Erweiterung "+data.snExtension;
+  if("sn" in data) el("sn").title=data.snBase==null?"":"Base "+data.snBase+" + 65000 × Extension "+data.snExtension;
   if("fuses" in data) explainFuses(data.fuses);
   if("lock" in data) explainLockbits(data.lock);
   for(const [key,value] of Object.entries(data)) if(el(key)) set(key,value);
@@ -158,7 +158,7 @@ function resetInfo() {
   el("flashProgress").value=0;
   el("flashProgress").hidden=true;
   set("flashResult","");
-  set("rawResult","Antwort im Protokoll");
+  set("rawResult","Response in log");
   update(Object.fromEntries(["id","sn","bootver","firmware","modem","latency","samples","sum","compare"].map(k=>[k,"—"])));
   set("testState","");
   for(const key of ["testState","sum","compare"]) el(key).className="";
@@ -167,42 +167,42 @@ function flashAvailable() {
   return !!io?.d.opened && !io.stale && (mode==="Bootloader" || mode==="UART");
 }
 function showLoaderStages(){
-  set("second",loader?.stageLabel(0)??"A0 ausstehend");
-  set("third",loader?.stageLabel(1)??"A1 ausstehend");
+  set("second",loader?.stageLabel(0)??"A0 pending");
+  set("third",loader?.stageLabel(1)??"A1 pending");
 }
 function refresh() {
   const connected=!!io&&io.d.opened;
   document.body.classList.toggle("online",connected);
   document.body.classList.toggle("linked",loader?.asic!=null);
   document.body.classList.toggle("emulating",!!device?.emulated);
-  set("state",device?.emulated?"Emulation · ASIC 2":connected?"Verbunden":device?.opened?"USB offen":"Offline");
+  set("state",device?.emulated?"Emulation · ASIC 2":connected?"Connected":device?.opened?"USB open":"Offline");
   set("product",device?.productName||"UFS2 SarasSoft");
-  set("selection","0888 : 5508 · "+(device?"Ausgewählt":preferred?"Gemerkt":"Auswählen"));
+  set("selection","0888 : 5508 · "+(device?"Selected":preferred?"Saved":"Select"));
   set("modeLabel",mode);
   set("boxStep",mode);
   set("link",mode.startsWith("Flash")?"2 MBaud":mode==="UART"?"115200":"BUS");
   set("stats","TX "+(io?.tx||0)+" B · RX "+(io?.rx||0)+" B");
-  button("start",device?.opened?"Trennen":"Verbinden");
+  button("start",device?.opened?"Disconnect":"Connect");
   el("start").disabled=busy;
-  el("start").title=device?.opened?"Verbindung trennen":"Rechtsklick für Twister-Emulation · ASIC 2";
+  el("start").title=device?.opened?"Disconnect":"Right-click to emulate Twister · ASIC 2";
   el("choose").disabled=busy||!navigator.usb||!!device?.opened;
-  el("choose").title=device?.opened?"Zum Wechseln zuerst trennen":"Andere Box auswählen";
+  el("choose").title=device?.opened?"Disconnect before switching devices":"Select another box";
   for(const key of ["init","identify","test","status","eeprom","mode","boot","raw"])
     el(key).disabled=busy||!connected;
   el("saveEE").disabled=!ee;
   el("read39").disabled=busy||!flashAvailable();
-  el("read39").title="128 Byte Flash und 64 Byte internes EEPROM als BIN"+(mode==="Bootloader"?" · Startet die Box neu und initialisiert UART":"");
+  el("read39").title="Download 128 bytes of flash and 64 bytes of internal EEPROM as a BIN file"+(mode==="Bootloader"?" · Restarts the box and initializes UART":"");
   el("readFlash").disabled=busy||!flashAvailable();
-  el("readFlash").title=mode==="UART"?"Startet die Box im Bootloader neu. Beim Start können Lockbits gesetzt werden.":"";
+  el("readFlash").title=mode==="UART"?"Restarts the box in bootloader mode. Startup may set lock bits.":"";
   el("cancelFlash").disabled=!flashRead||flashRead.signal.aborted;
   el("cancelFlash").hidden=!flashRead;
   if(el("query").value==="119"&&!mode.startsWith("Flash")) el("raw").disabled=true;
-  button("boot",loader?.asic!=null?"Erneut erkennen":"ASIC erkennen");
+  button("boot",loader?.asic!=null?"Detect again":"Detect ASIC");
   set("asic",loader?.asic==null?"—":"0x"+fmt(loader.asic,4));
   showLoaderStages();
   const cfg=loader?.config;
   set("chips",cfg?["CFG "+fmt(cfg.cfg,2)+"   ExtBUSC "+hex(cfg.ext),...cfg.chips.map(c=>
-    "CS "+fmt(c.address,2)+"   ID "+fmt(c.id)+"   Rev "+fmt(c.rev,2)+"   Sektor "+fmt(c.sector,4))].join("\n"):"Nach dem Start des A0-Loaders verfügbar.");
+    "CS "+fmt(c.address,2)+"   ID "+fmt(c.id)+"   Rev "+fmt(c.rev,2)+"   Sector "+fmt(c.sector,4))].join("\n"):"Available after the A0 loader starts.");
   renderFiles();
   memoryView.render();
 }
@@ -215,11 +215,11 @@ async function run(title,fn) {
   refresh();
   try {
     await fn();
-    set("foot",device?.emulated?"Emulation · Twister V2.6 · UPP 1120":navigator.usb?"WebUSB bereit":"WebUSB fehlt");
+    set("foot",device?.emulated?"Emulation · Twister V2.6 · UPP 1120":navigator.usb?"WebUSB ready":"WebUSB unavailable");
   } catch(e) {
-    if(e.name==="NotFoundError" && !device?.opened) log("Keine neue Auswahl");
+    if(e.name==="NotFoundError" && !device?.opened) log("No new device selected");
     else error(e);
-    set("foot","Aktion beendet");
+    set("foot","Operation ended");
   } finally {busy=false;refresh();}
 }
 function invalidate(next) {
@@ -227,7 +227,7 @@ function invalidate(next) {
   mode=next;
 }
 async function initialize(identifyOnly=false){
-  invalidate("Initialisierung");
+  invalidate("Initializing");
   clearBox();
   const current=io;
   try {
@@ -238,9 +238,9 @@ async function initialize(identifyOnly=false){
       await current.init();
       mode="UART";
     }
-    log("Box bereit · "+mode,"OK");
+    log("Box ready · "+mode,"OK");
   } catch(e) {
-    if(io===current) invalidate("Init wiederholen");
+    if(io===current) invalidate("Retry initialization");
     throw e;
   }
 }
@@ -248,12 +248,12 @@ let savedDevice=null;
 async function emulate(){
   savedDevice=device;
   device=new EmulatedTwister();
-  log("EMULATION · Twister V2.6 · ASIC 2 · UPP 1120 · synthetische Daten","HINWEIS");
+  log("EMULATION · Twister V2.6 · ASIC 2 · UPP 1120 · synthetic data","NOTICE");
   await connect();
 }
 async function connect(choose=false) {
   if(!device||choose) {
-    if(!navigator.usb) throw Error("WebUSB fehlt · Rechtsklick für Emulation");
+    if(!navigator.usb) throw Error("WebUSB unavailable · right-click for emulation");
     const picked=await navigator.usb.requestDevice({filters:[filter]});
     device=picked;
   }
@@ -266,11 +266,11 @@ async function connect(choose=false) {
   const next=new Twister(device,log,update);
   try {await next.open();}
   catch(e) {
-    if(device?.opened) mode="Interface belegt";
-    throw Error("USB-Zugriff fehlgeschlagen. Andere Tabs oder Programme prüfen. "+e.message);
+    if(device?.opened) mode="Interface busy";
+    throw Error("USB access failed. Check for other tabs or applications using the device. "+e.message);
   }
   io=next;
-  mode="USB bereit";
+  mode="USB ready";
   refresh();
   if(el("auto").checked) await initialize();
 }
@@ -282,13 +282,13 @@ async function disconnect() {
     io=null;
     resetInfo();
     invalidate("Offline");
-    log("Emulation beendet","USB");
+    log("Emulation ended","USB");
     return;
   }
   resume=false;prefs.save("resume",false);
   io=null;
   invalidate("Offline");
-  log("USB geschlossen · Auswahl bleibt erhalten","USB");
+  log("USB closed · device selection retained","USB");
 }
 async function restore(){
   if(!navigator.usb||busy||device?.opened||!preferred) return;
@@ -296,19 +296,19 @@ async function restore(){
   if(!d||busy||device?.opened) return;
   device=d;
   refresh();
-  if(resume) await run("USB wiederverbinden",()=>connect());
+  if(resume) await run("Reconnect USB",()=>connect());
 }
 el("start").oncontextmenu=event=>{
   event.preventDefault();
-  if(!busy&&!device?.opened) return run("Twister emulieren",emulate);
+  if(!busy&&!device?.opened) return run("Emulate Twister",emulate);
 };
-el("start").onclick=()=>device?.opened?run("Trennen",disconnect):run("Verbinden",()=>connect());
-el("choose").onclick=()=>run("USB-Gerät wählen",()=>connect(true));
-el("init").onclick=el("mode").onclick=()=>run("Box initialisieren",()=>initialize());
-el("identify").onclick=()=>run("Boxdaten auslesen",()=>initialize(true));
+el("start").onclick=()=>device?.opened?run("Disconnect",disconnect):run("Connect",()=>connect());
+el("choose").onclick=()=>run("Select USB device",()=>connect(true));
+el("init").onclick=el("mode").onclick=()=>run("Initialize box",()=>initialize());
+el("identify").onclick=()=>run("Read box info",()=>initialize(true));
 el("status").onclick=()=>run("FTDI-Status",async()=>{
   const {modem,latency}=await io.status();
-  log("Modem "+modem+" · Latenz "+latency+" ms","USB");
+  log("Modem "+modem+" · latency "+latency+" ms","USB");
 });
 async function checkEE() {
   ee=null;
@@ -318,41 +318,41 @@ async function checkEE() {
   const result=await io.readEEPROM();
   ee=result.bytes;
   const pass=result.expected===result.actual;
-  set("sum",fmt(result.actual,4)+(pass?" · korrekt":" ≠ "+fmt(result.expected,4)));
+  set("sum",fmt(result.actual,4)+(pass?" · valid":" ≠ "+fmt(result.expected,4)));
   el("sum").className=pass?"good":"bad";
-  log("FTDI · 128 B · gespeichert "+fmt(result.actual,4)+" · berechnet "+fmt(result.expected,4),pass?"OK":"HINWEIS");
+  log("FTDI · 128 B · stored "+fmt(result.actual,4)+" · calculated "+fmt(result.expected,4),pass?"OK":"NOTICE");
   return pass;
 }
-el("eeprom").onclick=()=>run("EEPROM lesen",()=>{
+el("eeprom").onclick=()=>run("Read EEPROM",()=>{
   set("testState","");
   return checkEE();
 });
 el("saveEE").onclick=()=>download("twister-ftdi-128.bin",ee);
-el("read39").onclick=()=>run("ATmega · Datenfenster 0x39 lesen",async()=>{
-  if(!flashAvailable()) throw Error("Zuerst Boxdaten lesen");
+el("read39").onclick=()=>run("ATmega · Read 0x39 data window",async()=>{
+  if(!flashAvailable()) throw Error("Read box info first");
   const current=io;
   set("flashResult","");
   if(mode==="Bootloader") await initialize();
-  if(io!==current || mode!=="UART") throw Error("UART nicht bereit");
+  if(io!==current || mode!=="UART") throw Error("UART not ready");
   let bytes;
   try {
     bytes=await current.readWindow39();
   } catch(e) {
-    if(io===current) invalidate("0x39 fehlgeschlagen · neu initialisieren");
+    if(io===current) invalidate("0x39 failed · reinitialize");
     throw e;
   }
-  if(io!==current) throw Error("USB-Verbindung gewechselt");
+  if(io!==current) throw Error("USB connection changed");
   memoryView.live.window39=bytes;
   download("twister-avr-39.bin",bytes);
   set("flashResult","0x39 · 192 Bytes · Flash 1780–17FF + EEPROM 01C0–01FF");
   log(el("flashResult").textContent,"OK");
 });
-el("readFlash").onclick=()=>run("AVR-Flash über CRC lesen",async()=>{
-  if(!flashAvailable()) throw Error("Zuerst Boxdaten lesen");
+el("readFlash").onclick=()=>run("Read AVR flash using CRC",async()=>{
+  if(!flashAvailable()) throw Error("Read box info first");
   if(mode==="UART") {
     const session=io;
     await initialize(true);
-    if(io!==session || !flashAvailable()) throw Error("USB-Verbindung gewechselt");
+    if(io!==session || !flashAvailable()) throw Error("USB connection changed");
   }
   const start=0, length=0x2000;
   const current=io, controller=new AbortController();
@@ -363,71 +363,71 @@ el("readFlash").onclick=()=>run("AVR-Flash über CRC lesen",async()=>{
     const result=await current.readFlash(start,length,{signal:controller.signal,onProgress:(done,total)=>{
       el("flashProgress").max=total;
       el("flashProgress").value=done;
-      set("flashResult",done+" / "+total+" Bytes"+(done===total?" · CRC-Gesamtabgleich …":""));
+      set("flashResult",done+" / "+total+" Bytes"+(done===total?" · Checking full flash CRC …":""));
       set("stats","TX "+current.tx+" B · RX "+current.rx+" B");
     }});
-    if(io!==current) throw Error("USB-Verbindung während des Lesens gewechselt");
-    set("flashResult",length+" Bytes · CRC32 "+hexCRC(result.crc)+" · Gesamtabgleich korrekt");
+    if(io!==current) throw Error("USB connection changed during the read");
+    set("flashResult",length+" Bytes · CRC32 "+hexCRC(result.crc)+" · Full CRC check passed");
     memoryView.live.flash=result.bytes;
     download("twister-avr-flash-0000-2000.bin",result.bytes);
-    log("AVR-Flash 0x"+fmt(start,4)+" · "+length+" Bytes rekonstruiert · CRC32 "+hexCRC(result.crc),"OK");
+    log("AVR-Flash 0x"+fmt(start,4)+" · "+length+" bytes reconstructed · CRC32 "+hexCRC(result.crc),"OK");
   } catch(e) {
     if(e.name==="AbortError") {
-      set("flashResult","Abgebrochen · kein vollständiger Dump");
-      log("Flashlesen zwischen vollständigen Abfragen abgebrochen","HINWEIS");
+      set("flashResult","Canceled · no complete dump");
+      log("Flash read canceled between requests","NOTICE");
     } else {
-      set("flashResult","Lesefehler · kein BIN-Export");
-      if(io===current) invalidate("Flashlesen fehlgeschlagen · Boxdaten lesen");
+      set("flashResult","Read failed · no BIN export");
+      if(io===current) invalidate("Flash read failed · read box info");
       throw e;
     }
   } finally {flashRead=null;}
 });
 el("cancelFlash").onclick=()=>{flashRead?.abort();refresh();};
-el("test").onclick=()=>run("USB-Funktionstest",async()=>{
+el("test").onclick=()=>run("USB diagnostics",async()=>{
   const current=io;
-  set("testState","Läuft …");el("testState").className="";
+  set("testState","Running …");el("testState").className="";
   try {
     for(let i=1;i<=10;i++) {await current.status();set("samples",i+" / 10");}
     const ok=await checkEE();
     const second=await current.readEEPROM();
     const same=ee.every((v,i)=>v===second.bytes[i]);
-    set("compare",same?"2× identisch":"Abweichung");
+    set("compare",same?"2× identical":"Mismatch");
     el("compare").className=same?"good":"bad";
-    if(!ok||!same) throw Error("FTDI-EEPROM prüfen · Lesedaten oder Prüfsumme abweichend");
-    set("testState","Bestanden");el("testState").className="good";
-    log("10 Status- und Latenzabfragen · 2 identische EEPROM-Lesungen","OK");
-  } catch(e){set("testState","Fehler");el("testState").className="bad";throw e}
+    if(!ok||!same) throw Error("FTDI EEPROM check · data or checksum mismatch");
+    set("testState","Passed");el("testState").className="good";
+    log("10 status and latency queries · 2 identical EEPROM reads","OK");
+  } catch(e){set("testState","Failed");el("testState").className="bad";throw e}
 });
 function phoneAction(title,fn) {
   return run(title,async()=>{
     try {await fn();}
     catch(e) {
-      if(io) invalidate("Telefon neu erkennen");
+      if(io) invalidate("Detect phone again");
       throw e;
     }
   });
 }
-el("boot").onclick=()=>phoneAction("ASIC erkennen",async()=>{
+el("boot").onclick=()=>phoneAction("Detect ASIC",async()=>{
   if(mode!=="UART") await initialize();
   const next=new Loader(io,log);
   const id=await next.boot();
-  if(io!==next.io) throw Error("USB-Verbindung gewechselt");
+  if(io!==next.io) throw Error("USB connection changed");
   loader=next;
   mode="Flash · ASIC";
   el("search").value="";
   log("ASIC "+fmt(id,4),"OK");
 });
 el("query").onchange=refresh;
-el("raw").onclick=()=>run("Rohabfrage",async()=>{
+el("raw").onclick=()=>run("Raw query",async()=>{
   const cmd=Number(el("query").value);
   let reply;
   if(cmd===119 && loader) {
-    try { await loader.receive(0); } catch(e) { if(io) invalidate("Telefon neu erkennen"); throw e; }
+    try { await loader.receive(0); } catch(e) { if(io) invalidate("Detect phone again"); throw e; }
     reply=hex([loader.bus,0x72]);
   } else if(cmd===5||cmd===10) {
     const view=await io.control(cmd,0,cmd===5?2:1);
     reply=hex(new Uint8Array(view.buffer,view.byteOffset,view.byteLength));
-  } else throw Error("Flash-Modus erforderlich");
+  } else throw Error("Flash mode required");
   set("rawResult",fmt(cmd,2)+" → "+reply);
   log(el("rawResult").textContent,"USB");
 });

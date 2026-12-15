@@ -38,16 +38,16 @@ const shell=(()=>{
       set("simResult","");
     }
     for(const item of commands) item.disabled=!enabled||busy;
-    set("commandStatus",enabled?"Emulation aktiv":"Inaktiv");
+    set("commandStatus",enabled?"Emulation active":"Inactive");
     for(const item of menu) item.setAttribute("aria-pressed",String(item.dataset.shell===page));
     if(active!=="shell") return;
     const preview=el("shellUpp").value;
     const id=loader?.asic??(preview===""?null:Number(preview));
-    set("shellProfile",id==null?"UPP ausstehend":(loader?"":"Vorschau · ")+(profiles.get(id)??"UPP "+fmt(id,4)));
+    set("shellProfile",id==null?"UPP pending":(loader?"":"Preview · ")+(profiles.get(id)??"UPP "+fmt(id,4)));
     el("shellBoot").disabled=el("boot").disabled;
     el("shellSecond").disabled=loader?.stage!==0||el("load").disabled;
     el("shellThird").disabled=loader?.stage!==1||el("load").disabled;
-    set("shellState",loader?.simulatedShell?"Shell simuliert":mode);
+    set("shellState",loader?.simulatedShell?"Shell simulated":mode);
   }
   el("shellBoot").onclick=()=>el("boot").click();
   el("shellSecond").onclick=el("shellThird").onclick=()=>el("load").click();
@@ -72,7 +72,7 @@ const shell=(()=>{
       rows.push(fmt(base+i)+"   "+groups.join(" ").padEnd(32+16/width)+"  "+ascii);
     }
     set("dumpHex",rows.join("\n"));
-    set("dumpPage",fmt(base+offset)+"–"+fmt(base+stop-1)+" · "+(end-start)+" B ausgewählt");
+    set("dumpPage",fmt(base+offset)+"–"+fmt(base+stop-1)+" · "+(end-start)+" B selected");
     el("dumpPrev").disabled=offset===start;
     el("dumpNext").disabled=stop===end;
     if(el("dumpFind").disabled) el("dumpPrev").disabled=el("dumpNext").disabled=true;
@@ -80,7 +80,7 @@ const shell=(()=>{
   }
   function address(key){
     const text=el(key).value.trim();
-    if(!/^(?:0x)?[0-9a-f]{1,8}$/i.test(text)) throw Error("Hexadresse ungültig");
+    if(!/^(?:0x)?[0-9a-f]{1,8}$/i.test(text)) throw Error("Invalid hex address");
     return parseInt(text,16);
   }
   function selectRange(){
@@ -88,7 +88,7 @@ const shell=(()=>{
     const first=address("dumpStart")-origin;
     const length=el("dumpLength").valueAsNumber;
     if(origin+bytes.length>0x100000000||first<0||!Number.isInteger(length)||length<1||first+length>bytes.length)
-      throw Error("Bereich außerhalb des Abbilds");
+      throw Error("Range outside the dump");
     base=origin;
     start=offset=first;
     end=first+length;
@@ -101,7 +101,7 @@ const shell=(()=>{
     if(!file) return;
     const token=++request;
     try{
-      if(!file.size||file.size>0x100000000) throw Error("Ungültige Dateigröße");
+      if(!file.size||file.size>0x100000000) throw Error("Invalid file size");
       const data=new Uint8Array(await file.arrayBuffer());
       if(token!==request) return;
       bytes=data;
@@ -122,7 +122,7 @@ const shell=(()=>{
   for(const key of ["dumpBase","dumpStart","dumpLength"]) el(key).oninput=()=>{
     el("dumpSave").disabled=el("dumpFind").disabled=true;
     el("dumpPrev").disabled=el("dumpNext").disabled=true;
-    set("dumpResult","Bereich anzeigen, um die Auswahl zu übernehmen");
+    set("dumpResult","Select Show range to apply the selection");
   };
   el("dumpRead").onclick=()=>{
     try{
@@ -136,7 +136,7 @@ const shell=(()=>{
   el("dumpPattern").oninput=()=>{hit=-1;set("dumpResult","")};
   el("dumpFind").onclick=()=>{
     const pattern=el("dumpPattern").value.replace(/\s/g,"");
-    if(!/^(?:[\da-f]{2})+$/i.test(pattern)) return set("dumpResult","Ganze Hexbytes eingeben");
+    if(!/^(?:[\da-f]{2})+$/i.test(pattern)) return set("dumpResult","Enter complete hex bytes");
     const needle=Uint8Array.from(pattern.match(/../g),s=>parseInt(s,16));
     const area=bytes.subarray(start,end);
     let pos=area.indexOf(needle[0],hit+1);
@@ -145,12 +145,12 @@ const shell=(()=>{
         hit=pos;
         offset=start+Math.floor(pos/pageSize)*pageSize;
         show();
-        set("dumpResult","Treffer bei 0x"+fmt(base+start+pos));
+        set("dumpResult","Match at 0x"+fmt(base+start+pos));
         return;
       }
       pos=area.indexOf(needle[0],pos+1);
     }
-    set("dumpResult",hit<0?"Kein Treffer":"Ende erreicht · erneut ab Anfang suchen");
+    set("dumpResult",hit<0?"No match":"End reached · search again from the start");
     hit=-1;
   };
   show();

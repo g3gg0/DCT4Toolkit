@@ -49,7 +49,7 @@ function flashBytesFromCRC(crc) {
 function validateFlashRange(start,length) {
   if(!Number.isInteger(start)||!Number.isInteger(length)||start<0||length<4||
       start%4||length%4||start+length>0x2000)
-    throw Error("Flashstart und Länge müssen Vielfache von 4 sein; Bereich 0x0000–0x1FFF");
+    throw Error("Flash start and length must be multiples of 4 within 0x0000–0x1FFF");
 }
 class Twister {
   constructor(d,report,update) {
@@ -69,7 +69,7 @@ class Twister {
     const iface=d.configuration.interfaces.find(i=>["in","out"].every((dir,k)=>
       i.alternate.endpoints.some(e=>e.direction===dir && e.type==="bulk" &&
         e.endpointNumber===k+1 && e.packetSize===64)));
-    if(!iface) throw Error("Bulk-Endpunkte 81/02 fehlen");
+    if(!iface) throw Error("Bulk endpoints 81/02 are missing");
     if(!iface.claimed) await d.claimInterface(iface.interfaceNumber);
     this.number=iface.interfaceNumber;
     this.report("Interface "+this.number+" · IN 81 / OUT 02 · 64 B","USB");
@@ -78,7 +78,7 @@ class Twister {
     let timer;
     try {
       const result=await Promise.race([promise,new Promise((_,reject)=>{
-        timer=setTimeout(()=>{this.stale=true;reject(Error("Zeitüberschreitung"));},3500);
+        timer=setTimeout(()=>{this.stale=true;reject(Error("Timeout"));},3500);
       })]);
       if(result.status!=="ok") {
         this.stale=true;
@@ -102,23 +102,23 @@ class Twister {
     const result=await this.transfer("Control "+request+" / "+value,length ?
       this.d.controlTransferIn(setup,length) : this.d.controlTransferOut(setup));
     if(length) {
-      if(result.data.byteLength!==length) throw Error("Control "+request+" zu kurz");
+      if(result.data.byteLength!==length) throw Error("Control "+request+" response too short");
       return result.data;
     }
   }
   async exchange(data,count) {
-    if(this.stale||this.pending.length) throw Error("USB-Daten nicht synchron · neu initialisieren");
+    if(this.stale||this.pending.length) throw Error("USB data out of sync · reinitialize");
     const label=hex(data.slice(0,20))+(data.length>20?" … "+data.length+" B":"");
     this.report(label,"TX");
     const out=await this.transfer("TX "+label,this.d.transferOut(2,Uint8Array.from(data)));
     this.tx+=out.bytesWritten;
-    if(out.bytesWritten!==data.length) throw Error("TX unvollständig: "+label);
+    if(out.bytesWritten!==data.length) throw Error("Incomplete TX: "+label);
     let status="";
     const deadline=performance.now()+3000;
     while(this.pending.length<count) {
-      if(performance.now()>deadline) throw Error("Keine Nutzdaten nach "+label);
-      const {data:packet}=await this.transfer("RX nach "+label,this.d.transferIn(1,64));
-      if(packet.byteLength<2) throw Error("FTDI-Status fehlt");
+      if(performance.now()>deadline) throw Error("No payload after "+label);
+      const {data:packet}=await this.transfer("RX after "+label,this.d.transferIn(1,64));
+      if(packet.byteLength<2) throw Error("Missing FTDI status");
       status=hex([packet.getUint8(0),packet.getUint8(1)]);
       this.rx+=packet.byteLength-2;
       for(let i=2;i<packet.byteLength;i++) this.pending.push(packet.getUint8(i));
@@ -127,7 +127,7 @@ class Twister {
       this.stale=true;
       const raw=hex(this.pending.slice(0,64))+(this.pending.length>64?" …":"");
       this.report(raw+" · FTDI "+status,"RX");
-      throw Error(label+" · "+this.pending.length+" statt "+count+" Antwortbytes · RX "+raw+" · FTDI "+status);
+      throw Error(label+" · "+this.pending.length+" instead of "+count+" response bytes · RX "+raw+" · FTDI "+status);
     }
     const result=this.pending.splice(0,count);
     if(count) this.report(hex(result),"RX");
@@ -153,10 +153,10 @@ class Twister {
   }
   async flashCRC(start,length) {
     if(!Number.isInteger(start)||!Number.isInteger(length)||start<0||length<1||start+length>0x2000)
-      throw Error("Flashbereich muss innerhalb 0x0000–0x1FFF liegen; Länge darf nicht null sein");
+      throw Error("Flash range must be within 0x0000–0x1FFF; length must be nonzero");
     const bytes=await this.exchange([0x44,start>>>8,start&255,length>>>8,length&255],5);
     if(bytes.length!==5||(bytes.reduce((a,b)=>a+b,0)&255)!==0)
-      throw Error("Flash-CRC · Prüfsumme ungültig ("+hex(bytes)+")");
+      throw Error("Flash CRC · invalid checksum ("+hex(bytes)+")");
     return (bytes[0]*0x1000000+bytes[1]*0x10000+bytes[2]*256+bytes[3])>>>0;
   }
   async readFlash(start,length,{signal,onProgress=()=>{}}={}) {
@@ -171,26 +171,26 @@ class Twister {
     signal?.throwIfAborted();
     const actual=await this.flashCRC(start,length), expected=flashCRC(bytes);
     if(actual!==expected)
-      throw Error("Flash-CRC · Gesamtabgleich fehlgeschlagen: "+hexCRC(actual)+" statt "+hexCRC(expected));
+      throw Error("Flash CRC · full CRC check failed: "+hexCRC(actual)+" instead of "+hexCRC(expected));
     signal?.throwIfAborted();
     return {bytes,crc:actual};
   }
   async expect(command,expected,label) {
     const reply=await this.exchange(command,expected.length);
-    if(hex(reply)!==hex(expected)) throw Error(label+" · "+hex(reply)+" statt "+hex(expected));
+    if(hex(reply)!==hex(expected)) throw Error(label+" · "+hex(reply)+" instead of "+hex(expected));
   }
   async word(command,label) {
     const bytes=await this.exchange(command,3);
     if(bytes.length!==3||((bytes[0]+bytes[1]+bytes[2])&255)!==0)
-      throw Error(label+" · Prüfsumme ungültig ("+hex(bytes)+")");
+      throw Error(label+" · invalid checksum ("+hex(bytes)+")");
     return bytes[0]*256+bytes[1];
   }
   async readWindow39() {
     // UART initialization leaves the application in phone mode.
-    await this.expect([0x78],[0x3e],"Telefonmodus verlassen");
+    await this.expect([0x78],[0x3e],"Exit phone mode");
     const frame=await this.exchange([0x39],194);
-    if(frame[0]!==0x3e || frame[193]!==0x3e) throw Error("0x39 · Ungültige Rahmenbytes");
-    await this.expect([0x32],[0x72],"Telefonmodus wiederherstellen");
+    if(frame[0]!==0x3e || frame[193]!==0x3e) throw Error("0x39 · invalid framing bytes");
+    await this.expect([0x32],[0x72],"Restore phone mode");
     return Uint8Array.from(frame.slice(1,-1));
   }
   async identify() {
@@ -201,26 +201,26 @@ class Twister {
     await this.purge();
     const id=hex(await this.exchange([63],2));
     this.update({id});
-    if(id!=="62 CF") throw Error("Unerwartete Bootantwort "+id);
-    const extension=await this.word([0x55,0x1c],"Seriennummer-Erweiterung");
-    const base=await this.word([0x54],"Seriennummer");
+    if(id!=="62 CF") throw Error("Unexpected boot response "+id);
+    const extension=await this.word([0x55,0x1c],"Serial number extension");
+    const base=await this.word([0x54],"Serial number");
     this.update({sn:65000*extension+base,snBase:base,snExtension:extension});
     let firmware;
     for(const [cmd,key] of [[86,"bootver"],[65,"firmware"]]) {
       const bytes=await this.exchange([cmd],32);
       const version=String.fromCharCode(...bytes);
-      if(!/^[ -~]{32}$/.test(version)) throw Error("Ungültige Versionsantwort "+hex([cmd]));
+      if(!/^[ -~]{32}$/.test(version)) throw Error("Invalid version response "+hex([cmd]));
       this.update({[key]:version});
       this.report(version,"BOX");
       if(key==="bootver" && version!=="UFxBoot V2.2 (c) SarasSoft 2003.")
-        throw Error("Unbekannter Bootloader · Folgekommandos gestoppt");
+        throw Error("Unknown bootloader · further commands stopped");
       if(key==="firmware") firmware=version;
     }
     const features=await this.word([0x55,0x1d],"Features");
     const section=await this.word([0x55,0x1f],"Section 1F");
     const [lock,low,high]=await this.exchange([0x53],3);
     const format=value=>"0x"+value.toString(16).toUpperCase().padStart(4,"0");
-    this.update({features:format(features),section1f:format(section),lock:hex([lock]),fuses:hex([low,high]),wordcheck:"4 / 4 gültig"});
+    this.update({features:format(features),section1f:format(section),lock:hex([lock]),fuses:hex([low,high]),wordcheck:"4 / 4 valid"});
     this.report("Features "+format(features)+" · 1F "+format(section)+" · Lock / Low / High "+hex([lock,low,high]),"BOX");
     return firmware;
   }
@@ -228,24 +228,24 @@ class Twister {
     const firmware=await this.identify();
     const mid=firmware==="UFS_USB V2.6 (c) SarasSoft 2005."?0x07:
       firmware==="UFS_USB V2.5 (c) SarasSoft 2003."?0x3f:null;
-    if(mid===null) throw Error("Unbekannte Firmware · keine Modusumschaltung");
+    if(mid===null) throw Error("Unknown firmware · mode switch skipped");
     const payload=[29,29,31,2,13];
     const cs=(-payload.reduce((a,b)=>a+b,0))&255;
     if((await this.exchange([76,...payload,cs],1))[0]!==62) throw Error("UFSERR_UFSAUTH1");
     await this.expect([49,127,120],[0x72,mid,0x3e],"Handshake");
-    this.report("Handshake bestätigt","BOX");
+    this.report("Handshake confirmed","BOX");
     await this.exchange([66,16],0);
     await new Promise(resolve=>setTimeout(resolve,50));
     await this.control(3,26);
-    await this.expect([0x58],[0x5a],"Anwendungsstart");
+    await this.expect([0x58],[0x5a],"Application startup");
     this.update({uart:"5A"});
-    await this.expect([0x32],[0x72],"Telefonmodus");
+    await this.expect([0x32],[0x72],"Phone mode");
     this.update({phoneAck:"72"});
     await this.control(1,256);
     await this.control(9,5);
     const {latency}=await this.status();
-    if(latency!==5) throw Error("Latenz weicht ab");
-    this.report("UART 115200 · Anwendung 5A · Telefonmodus 72 · kein Kabelnachweis","BOX");
+    if(latency!==5) throw Error("Unexpected latency");
+    this.report("UART 115200 · application 5A · phone mode 72 · cable not verified","BOX");
   }
 }
 function hexCRC(crc) {return crc.toString(16).toUpperCase().padStart(8,"0");}

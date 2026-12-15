@@ -42,7 +42,7 @@ class EmulatedTwister {
     if(request===5) return this.packet([0x61,0x60]);
     if(request===10) return this.packet([this.latency]);
     if(request===0x90) return this.packet(this.ftdi.slice(index*2,index*2+2));
-    throw Error("Emulation · unbekannte FTDI-Abfrage");
+    throw Error("Emulation · unknown FTDI query");
   }
   controlTransferOut({request,value}){
     if(request===9) this.latency=value;
@@ -50,11 +50,11 @@ class EmulatedTwister {
     return {status:"ok"};
   }
   transferIn(){
-    if(!this.queue.length) throw Error("Emulation · Antwort fehlt");
+    if(!this.queue.length) throw Error("Emulation · missing response");
     return this.packet([0x61,0x60,...this.queue.splice(0,62)]);
   }
   async transferOut(endpoint,data){
-    if(!this.opened||endpoint!==2||this.queue.length) throw Error("Emulation · USB-Zustand ungültig");
+    if(!this.opened||endpoint!==2||this.queue.length) throw Error("Emulation · invalid USB state");
     this.queue=this.reply(data);
     // Let progress and cancellation reach the UI during long simulated reads.
     if(data[0]===0x44&&data[2]===0) await pause(5);
@@ -90,10 +90,10 @@ class EmulatedTwister {
         const count=data[4]*256+data[5];
         if(!count) return [this.levels.shift()??0x40,0x72];
         const payload=this.payloads.shift();
-        if(payload?.length!==count) throw Error("Emulation · unerwartete Loader-Antwortlänge");
+        if(payload?.length!==count) throw Error("Emulation · unexpected loader response length");
         return [...payload,0,0x72];
       }
-      default: throw Error("Emulation · unbekannter Befehl "+fmt(data[0],2));
+      default: throw Error("Emulation · unknown command "+fmt(data[0],2));
     }
   }
   canSimulateShell(session,file){
@@ -102,13 +102,13 @@ class EmulatedTwister {
       file.type===0xa1 && file.asics.includes(session.asic);
   }
   simulateShell(session,file){
-    if(!this.canSimulateShell(session,file)) throw Error("Emulation · Shell-Auswahl ungültig");
+    if(!this.canSimulateShell(session,file)) throw Error("Emulation · invalid shell selection");
     this.stage=2;
     session.confirmed.push(file);
   }
   acceptLoader(data){
     if(this.stage>=2||data.length!==5+data[3]*256+data[4])
-      throw Error("Emulation · ungültige Loader-Stufe oder Länge");
+      throw Error("Emulation · invalid loader stage or length");
     if(this.stage===0){
       const config=[0x9f,3,1,0,0xd1,0x22,1,0,0,0,2,0,4,0,...Array(16).fill(0)];
       config.push(~config.slice(1).reduce((a,b)=>a+b,0)&255);
@@ -137,7 +137,7 @@ class ShellDemo {
     const value=window.prompt(label,String(initial));
     if(value===null) return null;
     if(!/^(0x[0-9a-f]+|[0-9]+)$/i.test(value.trim())||Number(value)>max)
-      throw Error("Wert außerhalb des Bereichs 0–"+max);
+      throw Error("Value outside the range 0–"+max);
     return Number(value);
   }
   command(key){
@@ -147,24 +147,24 @@ class ShellDemo {
     const display=([name,value])=>name.toUpperCase()+"   0x"+fmt(value);
     const width={byte:1,half:2,word:4}[key];
     if(width){
-      if(start+width>this.ram.length) throw Error("Wert reicht über das Ende des Demo-RAM hinaus");
+      if(start+width>this.ram.length) throw Error("Value extends past the end of demo RAM");
       const value=this.number("Demo-RAM · "+width+" B · Big Endian",0,256**width-1);
-      if(value===null) return "Abgebrochen";
+      if(value===null) return "Canceled";
       for(let i=0;i<width;i++) this.ram[start+i]=value>>>((width-1-i)*8);
       return "Demo-RAM · "+fmt(start)+"   "+hex(this.ram.slice(start,start+width));
     }
     if(Object.hasOwn(this.registers,key)) return display([key,this.registers[key]]);
     switch(key){
       case "address":{
-        const addr=this.number("Demo-RAM · Adresse (dezimal oder 0x…)", "0x"+fmt(start),this.ram.length-1);
-        if(addr===null) return "Abgebrochen";
+        const addr=this.number("Demo RAM · address (decimal or 0x…)", "0x"+fmt(start),this.ram.length-1);
+        if(addr===null) return "Canceled";
         this.address=addr;
-        return "Adresse 0x"+fmt(addr);
+        return "Address 0x"+fmt(addr);
       }
       case "length":{
-        const count=this.number("Leselänge in Bytes",this.length,this.ram.length);
-        if(count===null) return "Abgebrochen";
-        if(!count) throw Error("Mindestens 1 Byte erforderlich");
+        const count=this.number("Read length in bytes",this.length,this.ram.length);
+        if(count===null) return "Canceled";
+        if(!count) throw Error("At least 1 byte required");
         this.length=count;
         return count+" Bytes";
       }
@@ -175,23 +175,23 @@ class ShellDemo {
         return lines.join("\n");
       }
       case "areas": return "Demo-RAM   00000000–0000FFFF · 64 KiB";
-      case "crypt": return "Demo-Flash · keine Flashcrypt-Initialisierung";
+      case "crypt": return "Demo flash · no Flashcrypt initialization";
       case "memory":
       case "raw":
       case "plain":{
         const bytes=key==="memory"?data:this.flash;
         const name="emulation-asic2-"+key+".bin";
         download(name,bytes);
-        return name+" · "+bytes.length+" B"+(key==="memory"?"":" · unverschlüsselte Testdaten");
+        return name+" · "+bytes.length+" B"+(key==="memory"?"":" · unencrypted test data");
       }
-      case "msid": return "Synthetische Gerätekennung · SIM-1120";
-      case "init": return "Simuliertes Telefon bereit · UPP 1120";
+      case "msid": return "Synthetic device ID · SIM-1120";
+      case "init": return "Simulated phone ready · UPP 1120";
       case "scan": return registers.map(([name])=>name.toUpperCase()).join(" · ");
       case "all": return registers.map(display).join("\n");
-      case "original": return "Demo · Wechsel zum Standardloader über UPP-ID lesen und A0";
-      case "run": return "Demo · Funktionsaufruf ohne ARM-Ausführung";
-      case "special": return "Demo · keine Sonderfunktion hinterlegt";
-      default: throw Error("Unbekannter Demo-Befehl");
+      case "original": return "Demo · use Read UPP ID and A0 to switch to the standard loader";
+      case "run": return "Demo · function call without ARM execution";
+      case "special": return "Demo · no special function available";
+      default: throw Error("Unknown demo command");
     }
   }
 }

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de">
+<html lang="en">
 
 <head>
     <meta charset="utf-8">
@@ -13,57 +13,57 @@
         <div class="brand"><svg width="30" height="32" viewBox="0 0 32 32">
                 <path fill="#46baff" d="M1 4h30l-5 5H6zm6 8h19l-5 5H11zm5 8h9l-7 9z" />
             </svg>Twister <b>Studio</b></div>
-        <nav><button data-tab="box" class="active" data-icon="box">Twister Flasher</button><button data-tab="memory" data-icon="chip">Box-Speicher</button><button data-tab="phone"
-                data-icon="phone">Phone</button><button data-tab="shell" data-icon="terminal">DCT4 Shell</button><button data-tab="trace" data-icon="wave">Register-Trace</button></nav>
+        <nav><button data-tab="box" class="active" data-icon="box">Twister Flasher</button><button data-tab="memory" data-icon="chip">Box Memory</button><button data-tab="phone"
+                data-icon="phone">Phone</button><button data-tab="shell" data-icon="terminal">DCT4 Shell</button><button data-tab="trace" data-icon="wave">Register Trace</button></nav>
         <div class="right"><span class="lamp" id="state">Offline</span><button id="start" class="primary"
-                data-icon="usb">Verbinden</button></div>
+                data-icon="usb">Connect</button></div>
     </header>
     <div id="workspace">
         <aside>
             <div class="group">
-                <h2>USB-Gerät</h2>
-                <button class="device" id="choose" title="Andere Box auswählen"><i data-icon="usb"></i><span><strong
+                <h2>USB Device</h2>
+                <button class="device" id="choose" title="Select another box"><i data-icon="usb"></i><span><strong
                             id="product">UFS2 SarasSoft</strong><small id="selection">0888 : 5508 ·
-                            Auswählen</small></span><i data-icon="down"></i></button>
-                <label class="toggle"><input type="checkbox" id="auto" checked> Automatisch initialisieren</label>
+                            Select</small></span><i data-icon="down"></i></button>
+                <label class="toggle"><input type="checkbox" id="auto" checked> Initialize automatically</label>
             </div>
             <div data-view="box memory">
                 <div class="group" data-view="box">
                     <h2>FTDI · USB &amp; EEPROM</h2>
-                    <button id="test" class="tint" data-icon="play">Funktionstest starten</button>
-                    <button id="status" data-icon="pulse">FTDI-Status lesen</button>
-                    <button id="eeprom" data-icon="chip">EEPROM prüfen</button>
-                    <button id="saveEE" data-icon="save" disabled>FTDI 93C46 als BIN</button>
+                    <button id="test" class="tint" data-icon="play">Run diagnostics</button>
+                    <button id="status" data-icon="pulse">Read FTDI status</button>
+                    <button id="eeprom" data-icon="chip">Check EEPROM</button>
+                    <button id="saveEE" data-icon="save" disabled>Download FTDI 93C46 BIN</button>
                 </div>
                 <div class="group" data-view="memory" hidden>
-                    <h2>Datenquelle</h2>
-                    <select id="memSource" aria-label="Datenquelle"><option value="live">Box · letzte Messung</option><option value="files">BIN-Dateien · offline</option></select>
-                    <button id="memOpen" data-icon="folder">BIN-Dateien öffnen</button>
+                    <h2>Data Source</h2>
+                    <select id="memSource" aria-label="Data Source"><option value="live">Box · last reading</option><option value="files">BIN files · offline</option></select>
+                    <button id="memOpen" data-icon="folder">Open BIN files</button>
                     <input id="memFiles" type="file" multiple accept=".bin" hidden>
-                    <small id="memHint">Flash (8192 B), 0x39 (192 B) oder internes EEPROM (512 B) gemeinsam auswählen.</small>
+                    <small id="memHint">Select one or more BIN files together: flash (8192 B), 0x39 (192 B), or internal EEPROM (512 B).</small>
                 </div>
                 <div class="group" id="avrActions">
-                    <h2>ATmega · Firmware &amp; Speicher</h2>
-                    <button id="init" data-icon="reset">Neu initialisieren</button>
-                    <button id="identify" data-icon="chip">Boxdaten lesen</button>
-                    <button id="readWords" data-view="memory" data-icon="chip" hidden disabled>32 Wörter lesen</button>
-                    <button id="read39" data-icon="save" disabled title="128 Byte Flash und 64 Byte internes EEPROM als BIN">0x39 · Datenfenster als BIN</button>
-                    <button id="readFlash" data-icon="save" disabled>Flash als BIN auslesen</button>
-                    <button id="cancelFlash" disabled hidden>Lesen abbrechen</button>
-                    <progress id="flashProgress" value="0" max="8192" aria-label="Flash lesen" hidden></progress>
+                    <h2>ATmega · Firmware &amp; Memory</h2>
+                    <button id="init" data-icon="reset">Reinitialize</button>
+                    <button id="identify" data-icon="chip">Read box info</button>
+                    <button id="readWords" data-view="memory" data-icon="chip" hidden disabled>Read 32 words</button>
+                    <button id="read39" data-icon="save" disabled title="Download 128 bytes of flash and 64 bytes of internal EEPROM as a BIN file">0x39 · Download data window BIN</button>
+                    <button id="readFlash" data-icon="save" disabled>Read flash to BIN</button>
+                    <button id="cancelFlash" disabled hidden>Cancel read</button>
+                    <progress id="flashProgress" value="0" max="8192" aria-label="Read flash" hidden></progress>
                     <small id="flashResult" role="status"></small>
                 </div>
             </div>
             <div id="shellMenu" class="group" data-view="shell" hidden>
                 <h2>DCT4 Shell</h2>
                 <button data-shell="phone" data-icon="phone">UPP &amp; Loader</button>
-                <button data-shell="dump" data-icon="chip">Speicherabbild</button>
-                <button data-shell="trace" data-icon="wave">Register &amp; Snapshots</button>
+                <button data-shell="dump" data-icon="chip">Memory Dump</button>
+                <button data-shell="trace" data-icon="wave">Registers &amp; Snapshots</button>
             </div>
             <div id="shellCommands" class="group" data-view="shell" hidden>
-                <h2>TriX · Live-Shell <span id="commandStatus">Inaktiv</span></h2>
+                <h2>TriX · Live-Shell <span id="commandStatus">Inactive</span></h2>
                 <details open>
-                    <summary>Speicher</summary>
+                    <summary>Memory</summary>
                     <button data-command="read" disabled>Read Mem</button>
                     <button data-command="address" disabled>Change read address</button>
                     <button data-command="length" disabled>Change read bytes</button>
@@ -101,67 +101,66 @@
             <div data-view="dump" hidden>
                 <div class="group">
                     <h2>Dump · offline</h2>
-                    <button id="dumpOpen" class="primary" data-icon="folder">Abbild öffnen</button>
+                    <button id="dumpOpen" class="primary" data-icon="folder">Open dump</button>
                     <input type="file" id="dumpFile" hidden>
-                    <label>Basisadresse (hex)<input id="dumpBase" value="00000000" maxlength="10"></label>
-                    <label>Startadresse (hex)<input id="dumpStart" value="00000000" maxlength="10"></label>
-                    <label>Länge (Bytes)<input id="dumpLength" type="number" min="1" value="256"></label>
-                    <button id="dumpRead" data-icon="play" disabled>Bereich anzeigen</button>
-                    <button id="dumpSave" data-icon="save" disabled>Bereich als BIN</button>
+                    <label>Base address (hex)<input id="dumpBase" value="00000000" maxlength="10"></label>
+                    <label>Start address (hex)<input id="dumpStart" value="00000000" maxlength="10"></label>
+                    <label>Length (bytes)<input id="dumpLength" type="number" min="1" value="256"></label>
+                    <button id="dumpRead" data-icon="play" disabled>Show range</button>
+                    <button id="dumpSave" data-icon="save" disabled>Download range BIN</button>
                 </div>
             </div>
             <div data-view="phoneOnly" hidden>
                 <div class="group">
-                    <h2>Telefonsteuerung</h2>
-                    <button id="boot" class="primary" data-icon="phone">ASIC erkennen</button>
-                    <button id="mode" data-icon="reset">Zurück zu UART</button>
-                    <small>Erkennung wechselt in den Flash-Modus. 72 bestätigt nur den Modus. Erst die ASIC-Antwort
-                        weist ein Telefon nach. UART startet die Box neu.</small>
+                    <h2>Phone Controls</h2>
+                    <button id="boot" class="primary" data-icon="phone">Detect ASIC</button>
+                    <button id="mode" data-icon="reset">Return to UART</button>
+                    <small>Detection switches to flash mode. 72 only acknowledges the mode switch. An ASIC response confirms that a phone is connected. Returning to UART restarts the box.</small>
                 </div>
                 <div class="group">
-                    <h2>FIA-Bibliothek</h2>
-                    <button id="import" data-icon="folder">FIA importieren</button>
+                    <h2>FIA Library</h2>
+                    <button id="import" data-icon="folder">Import FIA</button>
                     <input id="files" type="file" multiple accept=".fia" hidden>
-                    <button id="saveFia" data-icon="save">Auswahl speichern</button>
+                    <button id="saveFia" data-icon="save">Save selected file</button>
                     <small id="source"></small>
                 </div>
                 <div class="group">
-                    <h2>Rohabfrage</h2>
-                    <select id="query" aria-label="Rohabfrage">
-                        <option value="5">05 · Modemstatus</option>
-                        <option value="10">0A · Latenztimer</option>
-                        <option value="119">77 · Busstatus (Flash)</option>
+                    <h2>Raw Query</h2>
+                    <select id="query" aria-label="Raw Query">
+                        <option value="5">05 · Modem Status</option>
+                        <option value="10">0A · Latency Timer</option>
+                        <option value="119">77 · Bus Status (Flash)</option>
                     </select>
-                    <button id="raw" data-icon="play">Abfrage senden</button>
-                    <small id="rawResult">Antwort im Protokoll</small>
+                    <button id="raw" data-icon="play">Send query</button>
+                    <small id="rawResult">Response in log</small>
                 </div>
             </div>
             <div data-view="trace" hidden>
                 <div class="group">
-                    <h2>Aufzeichnung</h2>
-                    <button id="openTrace" data-icon="folder" class="primary">RAM-Puffer öffnen</button><input
+                    <h2>Capture</h2>
+                    <button id="openTrace" data-icon="folder" class="primary">Open RAM buffer</button><input
                         id="trace" type="file" hidden>
-                    <button id="csv" data-icon="save" disabled>CSV exportieren</button>
-                    <small>TriX · k_lcd_irq_count<br>Ab 0x4C000 · 328 B pro Datensatz</small>
+                    <button id="csv" data-icon="save" disabled>Export CSV</button>
+                    <small>TriX · k_lcd_irq_count<br>From 0x4C000 · 328 B per record</small>
                 </div>
                 <div class="group">
                     <h2>Navigation</h2>
-                    <div class="pair"><button id="prev">← Zurück</button><button id="next">Weiter →</button></div>
-                    <small>Geänderte Werte sind blau markiert. Wiederholte PCs können fehlen.</small>
+                    <div class="pair"><button id="prev">← Previous</button><button id="next">Next →</button></div>
+                    <small>Changed values are highlighted in blue. Repeated PCs may be omitted.</small>
                 </div>
             </div>
         </aside>
         <main>
             <div id="content">
                 <div id="notice" role="alert" hidden><span id="error"></span><button id="dismiss"
-                        aria-label="Schließen">×</button></div>
+                        aria-label="Close">×</button></div>
                 <div data-view="box">
                     <div class="stage">
                         <div class="caption">
-                            <h2>Verbindungsübersicht</h2><span class="tag" id="modeLabel">Offline</span>
+                            <h2>Connection Overview</h2><span class="tag" id="modeLabel">Offline</span>
                         </div>
                         <svg class="diagram" viewBox="0 0 820 210" role="img"
-                            aria-label="Verbindungsweg von Edge über die Twister-Box zum Telefon">
+                            aria-label="Connection from Edge through the Twister box to the phone">
                             <defs>
                                 <linearGradient id="top" x2="0.8" y2="1">
                                     <stop stop-color="#508ed2" />
@@ -229,32 +228,32 @@
                     </div>
                     <div class="columns">
                         <section>
-                            <h2><i data-icon="chip"></i>ATmega · Boxdaten</h2>
+                            <h2><i data-icon="chip"></i>ATmega · Box Info</h2>
                             <dl id="facts">
-                                <dt>Bootantwort</dt>
+                                <dt>Boot Response</dt>
                                 <dd id="id">—</dd>
-                                <dt>Seriennummer</dt>
+                                <dt>Serial Number</dt>
                                 <dd id="sn">—</dd>
                                 <dt>Bootloader</dt>
                                 <dd id="bootver">—</dd>
                                 <dt>Firmware</dt>
                                 <dd id="firmware">—</dd>
-                                <dt>Start / Telefonmodus</dt>
+                                <dt>Startup / Phone Mode</dt>
                                 <dd id="answers">—</dd>
                             </dl>
                         </section>
                         <section>
-                            <h2><i data-icon="pulse"></i>FTDI · Diagnose<span id="testState"></span></h2>
+                            <h2><i data-icon="pulse"></i>FTDI · Diagnostics<span id="testState"></span></h2>
                             <dl>
-                                <dt>Modemstatus</dt>
+                                <dt>Modem Status</dt>
                                 <dd id="modem">—</dd>
-                                <dt>Latenztimer</dt>
+                                <dt>Latency Timer</dt>
                                 <dd id="latency">—</dd>
-                                <dt>USB-Abfragen</dt>
+                                <dt>USB Queries</dt>
                                 <dd id="samples">—</dd>
-                                <dt>FTDI-Prüfsumme</dt>
+                                <dt>FTDI Checksum</dt>
                                 <dd id="sum">—</dd>
-                                <dt>EEPROM-Vergleich</dt>
+                                <dt>EEPROM Comparison</dt>
                                 <dd id="compare">—</dd>
                             </dl>
                         </section>
@@ -269,32 +268,32 @@
                                 <dd id="lock">—</dd>
                                 <dt id="fuseLabel">Fuses · Low / High</dt>
                                 <dd id="fuses">—</dd>
-                                <dt>Wortprüfsummen</dt>
+                                <dt>Word Checksums</dt>
                                 <dd id="wordcheck">—</dd>
                             </dl>
                         </section>
                     </div>
                 </div>
                 <div id="memory" data-view="memory" hidden>
-                    <section><h2>Flash · Referenzvergleich<span id="memVersion"></span></h2>
-                        <div class="memScroll"><table><thead><tr><th>Bereich</th><th>Adresse</th><th>V2.5</th><th>V2.6</th></tr></thead><tbody id="memCompare"></tbody></table></div>
+                    <section><h2>Flash · Reference Comparison<span id="memVersion"></span></h2>
+                        <div class="memScroll"><table><thead><tr><th>Region</th><th>Address</th><th>V2.5</th><th>V2.6</th></tr></thead><tbody id="memCompare"></tbody></table></div>
                         <div id="memCheck" role="status"></div>
                     </section>
-                    <section><h2>0x39 · Flash und internes EEPROM<span id="memCount"></span></h2>
+                    <section><h2>0x39 · Flash and Internal EEPROM<span id="memCount"></span></h2>
                         <div id="memLegend"></div><div class="memScroll"><pre id="memHex"></pre></div>
                     </section>
                     <section><h2>ATmega · EEPROM<span>512 Bytes</span></h2>
-                        <div class="memScroll"><table><thead><tr><th>Adresse</th><th>Bereich</th><th>Gelesen</th></tr></thead><tbody id="memMap"></tbody></table></div>
+                        <div class="memScroll"><table><thead><tr><th>Address</th><th>Region</th><th>Read</th></tr></thead><tbody id="memMap"></tbody></table></div>
                     </section>
-                    <section><h2>Konfigurationswörter<span id="memTotal"></span></h2>
-                        <div class="memScroll"><table><thead><tr><th>Index</th><th>EEPROM</th><th>Bedeutung</th><th id="memValue">Box</th><th>V2.5</th><th>V2.6</th></tr></thead><tbody id="memWords"></tbody></table></div>
+                    <section><h2>Configuration Words<span id="memTotal"></span></h2>
+                        <div class="memScroll"><table><thead><tr><th>Index</th><th>EEPROM</th><th>Meaning</th><th id="memValue">Box</th><th>V2.5</th><th>V2.6</th></tr></thead><tbody id="memWords"></tbody></table></div>
                     </section>
                 </div>
                 <div data-view="phone" hidden>
                     <section data-view="shellPhone" hidden>
-                        <h2>DCT4 Shell · Telefon<span id="shellProfile"></span></h2>
+                        <h2>DCT4 Shell · Phone<span id="shellProfile"></span></h2>
                         <div class="toolbar">
-                            <button id="shellBoot" data-icon="phone">UPP-ID lesen</button>
+                            <button id="shellBoot" data-icon="phone">Read UPP ID</button>
                             <button id="shellSecond" data-icon="play">2nd Loader · A0</button>
                             <button id="shellThird" data-icon="play">3rd Loader</button>
                             <small id="shellState"></small>
@@ -305,84 +304,84 @@
                         <pre id="simResult" role="status"></pre>
                     </section>
                     <div class="steps">
-                        <div>01 · Verbindung<strong id="boxStep">Offline</strong></div>
+                        <div>01 · Connection<strong id="boxStep">Offline</strong></div>
                         <div>02 · ASIC<strong id="asic">—</strong></div>
-                        <div>03 · Second Boot<strong id="second">A0 ausstehend</strong></div>
-                        <div>04 · Flash-Loader<strong id="third">A1 ausstehend</strong></div>
+                        <div>03 · Second Boot<strong id="second">A0 pending</strong></div>
+                        <div>04 · Flash Loader<strong id="third">A1 pending</strong></div>
                     </div>
                     <section>
-                        <h2>Flash-Konfiguration</h2>
-                        <pre id="chips">Nach dem Start des A0-Loaders verfügbar.</pre>
+                        <h2>Flash Configuration</h2>
+                        <pre id="chips">Available after the A0 loader starts.</pre>
                     </section>
                     <section>
-                        <h2>FIA-Bibliothek<span id="summary"></span></h2>
+                        <h2>FIA Library<span id="summary"></span></h2>
                         <div class="toolbar">
-                            <label for="shellUpp">UPP-ID</label>
+                            <label for="shellUpp">UPP ID</label>
                             <select id="shellUpp"></select>
                             <small id="shellReason" role="status"></small>
                         </div>
-                        <div class="toolbar"><input id="search" type="search" placeholder="Name oder ASIC-ID suchen"
-                                aria-label="Loader suchen"></div>
-                        <div class="library"><select size="9" id="fia" aria-label="FIA-Loader"></select>
+                        <div class="toolbar"><input id="search" type="search" placeholder="Search by name or ASIC ID"
+                                aria-label="Search loaders"></div>
+                        <div class="library"><select size="9" id="fia" aria-label="FIA loader"></select>
                             <div id="details">
                                 <div id="fiaFileInfo"></div>
-                                <table id="fiaHeader" aria-label="FIA-Header" hidden>
-                                    <thead><tr><th scope="col">Name</th><th scope="col">Wert</th><th scope="col">Hex</th></tr></thead>
+                                <table id="fiaHeader" aria-label="FIA header" hidden>
+                                    <thead><tr><th scope="col">Name</th><th scope="col">Value</th><th scope="col">Hex</th></tr></thead>
                                     <tbody id="fiaHeaderRows"></tbody>
                                 </table>
                                 <div id="fiaHash"></div>
                             </div>
                         </div>
-                        <div data-view="phoneOnly" class="toolbar"><button id="load" class="primary" data-icon="play">A0 laden</button><small
+                        <div data-view="phoneOnly" class="toolbar"><button id="load" class="primary" data-icon="play">Load A0</button><small
                                 id="hint"></small></div>
                     </section>
                 </div>
                 <div data-view="dump" hidden>
                     <section id="dumpPanel">
-                        <h2>Speicherabbild<span id="dumpName">Offline</span></h2>
+                        <h2>Memory Dump<span id="dumpName">Offline</span></h2>
                         <div class="toolbar">
-                            <button id="dumpPrev" disabled>Zurück</button>
-                            <button id="dumpNext" disabled>Weiter</button>
-                            <select id="dumpWidth" aria-label="Datenbreite"><option value="1">Byte</option><option value="2">Halfword</option><option value="4">Word</option></select>
-                            <select id="dumpOrder" aria-label="Bytefolge"><option value="be">Big Endian</option><option value="le">Little Endian</option></select>
+                            <button id="dumpPrev" disabled>Previous</button>
+                            <button id="dumpNext" disabled>Next</button>
+                            <select id="dumpWidth" aria-label="Data width"><option value="1">Byte</option><option value="2">Halfword</option><option value="4">Word</option></select>
+                            <select id="dumpOrder" aria-label="Byte order"><option value="be">Big Endian</option><option value="le">Little Endian</option></select>
                             <small id="dumpPage"></small>
                         </div>
-                        <pre id="dumpHex">Binärdatei hier ablegen oder über die Seitenleiste öffnen.</pre>
+                        <pre id="dumpHex">Drop a binary file here or open one from the sidebar.</pre>
                         <div class="toolbar">
-                            <input type="search" id="dumpPattern" placeholder="Hexfolge, z. B. 12 AB" aria-label="Hexfolge">
-                            <button id="dumpFind" disabled>Weitersuchen</button>
+                            <input type="search" id="dumpPattern" placeholder="Hex sequence, e.g. 12 AB" aria-label="Hex sequence">
+                            <button id="dumpFind" disabled>Find next</button>
                             <small id="dumpResult" role="status"></small>
                         </div>
                     </section>
                 </div>
                 <div data-view="trace" hidden>
                     <section>
-                        <h2>Register-Trace<span>Offline-Analyse</span></h2>
+                        <h2>Register Trace<span>Offline Analysis</span></h2>
                         <div id="placeholder"><i data-icon="wave"></i>
-                            <h3>Snapshot-Puffer öffnen</h3>
-                            <p>Binärdatei hier ablegen oder über die Seitenleiste öffnen.</p>
+                            <h3>Open snapshot buffer</h3>
+                            <p>Drop a binary file here or open one from the sidebar.</p>
                         </div>
                         <p id="info"></p>
                         <div id="viewer" hidden>
                             <div data-view="shellTrace" hidden>
-                                <h2>Änderungen zum vorherigen Snapshot</h2>
+                                <h2>Changes from Previous Snapshot</h2>
                                 <pre id="shellChanges"></pre>
                             </div><input type="range" min="0" value="0" id="row" aria-label="Snapshot">
                             <div id="regs"></div>
-                            <h2>Hardware-Register</h2>
+                            <h2>Hardware Registers</h2>
                             <div id="hw"></div>
                         </div>
                     </section>
                 </div>
             </div>
-            <div id="grip" title="Höhe ändern"></div>
+            <div id="grip" title="Resize log"></div>
             <div id="dock">
                 <div class="bar">
-                    <h2><i data-icon="terminal"></i>Protokoll</h2><label class="toggle"><input id="wire"
+                    <h2><i data-icon="terminal"></i>Log</h2><label class="toggle"><input id="wire"
                             type="checkbox"> TX / RX</label>
                     <div class="right">
                         <button id="saveLog" data-icon="save">Export</button><button id="clear"
-                            data-icon="clear">Leeren</button><button id="collapse" aria-label="Protokoll einklappen"
+                            data-icon="clear">Clear</button><button id="collapse" aria-label="Collapse log"
                             data-icon="down"></button>
                     </div>
                 </div>
@@ -390,7 +389,7 @@
             </div>
         </main>
     </div>
-    <footer><span id="foot">WebUSB</span><span id="stats">TX 0 B · RX 0 B</span><span class="right">LOKAL &nbsp; /
+    <footer><span id="foot">WebUSB</span><span id="stats">TX 0 B · RX 0 B</span><span class="right">LOCAL &nbsp; /
             &nbsp; UFS2 &nbsp; / &nbsp; 0888:5508</span></footer>
     <script src="catalog.js"></script>
     <script src="trix.js"></script>
