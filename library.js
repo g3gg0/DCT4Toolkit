@@ -151,30 +151,41 @@ function renderFileDetails(file) {
     row.insertCell().textContent = raw;
   }
   const known = {
-    0xc2: ["Platform Name", () => file.platform],
-    0xc3: ["Algorithm Name", () => file.algorithm],
-    0xd4: [
-      "Supported ASIC IDs",
-      () => file.asics.map((id) => fmt(id, 4)).join(" "),
-    ],
+    0xc2: ["Platform", () => file.platform],
+    0xc3: ["Algorithm", () => file.algorithm],
+    0xc8: ["Erase area"],
+    0xc9: ["VPP"],
+    0xca: ["VCC"],
+    0xcb: ["HW config byte"],
+    0xcc: ["HW config offset"],
+    0xcd: ["2nd boot speed"],
+    0xce: ["Algorithm speed"],
+    0xcf: ["Program speed"],
+    0xd0: ["Secret info"],
+    0xd1: ["Message read speed"],
+    0xd3: ["Claudia info"],
+    0xd4: ["ASIC IDs", () => file.asics.map((id) => fmt(id, 4)).join(" ")],
+    0xd5: ["VCC off time"],
     0xd8: [
       "Revision",
       (bytes) => (bytes.length === 2 ? hex(bytes).replace(" ", "") : ""),
     ],
+    0xd9: ["Program options"],
+    0xda: ["FPS8 options"],
     0xdb: [
       "Version",
       (bytes) =>
         bytes.length === 3 ? Array.from(bytes, (b) => fmt(b, 2)).join(".") : "",
     ],
+    0xde: ["FPS8 timeouts"],
+    0xdf: ["MM bus config"],
+    0xe0: ["MM open config"],
+    0xe1: ["MM part config"],
+    0xe3: ["MM program config"],
   };
   for (const [id, bytes] of file.sections) {
-    const field = known[id];
-    addRow(
-      field ? field[0] : fmt(id, 2),
-      field ? field[1](bytes) : "",
-      hex(bytes),
-      id,
-    );
+    const [name, decode] = known[id] ?? [fmt(id, 2)];
+    addRow(name, decode?.(bytes) ?? "", hex(bytes), id);
   }
   if (file.flash && file.type === 0xa1)
     addRow(
