@@ -201,14 +201,14 @@ class Twister {
       this.report(raw + " · FTDI " + status, "RX");
       throw Error(
         label +
-          " · " +
-          this.pending.length +
-          " instead of " +
-          count +
-          " response bytes · RX " +
-          raw +
-          " · FTDI " +
-          status,
+        " · " +
+        this.pending.length +
+        " instead of " +
+        count +
+        " response bytes · RX " +
+        raw +
+        " · FTDI " +
+        status,
       );
     }
     const result = this.pending.splice(0, count);
@@ -263,7 +263,7 @@ class Twister {
       0
     );
   }
-  async readFlash(start, length, { signal, onProgress = () => {} } = {}) {
+  async readFlash(start, length, { signal, onProgress = () => { } } = {}) {
     validateFlashRange(start, length);
     const bytes = new Uint8Array(length);
     onProgress(0, length);
@@ -281,9 +281,9 @@ class Twister {
     if (actual !== expected)
       throw Error(
         "Flash CRC · full CRC check failed: " +
-          hexCRC(actual) +
-          " instead of " +
-          hexCRC(expected),
+        hexCRC(actual) +
+        " instead of " +
+        hexCRC(expected),
       );
     signal?.throwIfAborted();
     return { bytes, crc: actual };
@@ -364,11 +364,11 @@ class Twister {
     });
     this.report(
       "Features " +
-        format(features) +
-        " · 1F " +
-        format(section) +
-        " · Lock / Low / High " +
-        hex([lock, low, high]),
+      format(features) +
+      " · 1F " +
+      format(section) +
+      " · Lock / Low / High " +
+      hex([lock, low, high]),
       "BOX",
     );
     return firmware;

@@ -633,29 +633,75 @@ Drop a binary file here or open one from the sidebar.</pre>
             <section id="timerPanel">
               <h2>Timer Trace<span id="timerSource">Offline</span></h2>
               <div class="toolbar">
+                <label for="timerPayload">Built RAM payload</label>
+                <select
+                  id="timerPayload"
+                  aria-label="Trace payload profile"
+                ></select>
+                <button id="timerPayloadSave" data-icon="save">
+                  Save payload BIN
+                </button>
+                <small id="timerPayloadInfo"></small>
+              </div>
+              <p>
+                Saving a payload does not run it on the phone. Hardware
+                execution requires a compatible RAM shell. The trace changes
+                interrupt vectors and clocks.
+              </p>
+              <div class="toolbar">
                 <button id="timerOpen" data-icon="folder">Open trace</button>
-                <input id="timerFile" type="file" hidden>
-                <button id="timerSave" data-icon="save" disabled>Save RBUF</button>
+                <input id="timerFile" type="file" hidden />
+                <button id="timerSave" data-icon="save" disabled>
+                  Save RBUF
+                </button>
                 <button id="timerCSV" disabled>Export CSV</button>
                 <small>TriX RBUF · 72 B per sample · big endian</small>
               </div>
               <details open>
-                <summary>Local Thumb simulation · one tick per instruction</summary>
+                <summary>
+                  Local Thumb simulation · one tick per instruction
+                </summary>
                 <div class="toolbar">
-                  <label>Thumb-16 <input type="search" id="timerCode" value="2000 2105 3001 3901 D1FC 4770"></label>
-                  <button id="timerRun" data-icon="play" class="primary">Run trace</button>
-                  <small>MOVS, CMP, ADDS, SUBS (immediate), BEQ, BNE, B, BX LR</small>
+                  <label
+                    >Thumb-16
+                    <input
+                      type="search"
+                      id="timerCode"
+                      value="2000 2105 3001 3901 D1FC 4770"
+                  /></label>
+                  <button id="timerRun" data-icon="play" class="primary">
+                    Run trace
+                  </button>
+                  <small
+                    >MOVS, CMP, ADDS, SUBS (immediate), BEQ, BNE, B, BX
+                    LR</small
+                  >
                 </div>
               </details>
-              <p id="timerMessage" role="status">Open a binary RBUF or TriX register log, or run the sample loop.</p>
+              <p id="timerMessage" role="status">
+                Open a binary RBUF or TriX register log, or run the sample loop.
+              </p>
             </section>
             <section id="timerViewer" hidden>
               <h2>Register change trace<span id="timerCount"></span></h2>
               <div class="toolbar">
-                <button id="timerPrev">Previous</button><button id="timerNext">Next</button>
-                <input id="timerIndex" type="range" min="0" aria-label="Sample">
-                <select id="timerSort" aria-label="Sort samples"><option value="source">Capture order</option><option value="17">Timer</option><option value="15">R15 · PC</option></select>
-                <label class="toggle"><input id="timerUnique" type="checkbox">Unique states</label>
+                <button id="timerPrev">Previous</button
+                ><button id="timerNext">Next</button>
+                <input
+                  id="timerIndex"
+                  type="range"
+                  min="0"
+                  aria-label="Sample"
+                />
+                <select id="timerSort" aria-label="Sort samples">
+                  <option value="source">Capture order</option>
+                  <option value="17">Timer</option>
+                  <option value="15">R15 · PC</option>
+                </select>
+                <label class="toggle"
+                  ><input id="timerUnique" type="checkbox" />Unique
+                  states</label
+                >
               </div>
               <pre id="timerDelta"></pre>
               <div id="timerRegs"></div>
@@ -725,6 +771,7 @@ Drop a binary file here or open one from the sidebar.</pre>
     <script src="memory.js"></script>
     <script src="shell.js"></script>
     <script src="shell_inventory.js"></script>
+    <script src="assets/payloads.js"></script>
     <script src="timer.js"></script>
     <script src="library.js"></script>
   </body>
