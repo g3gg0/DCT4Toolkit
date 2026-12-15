@@ -381,7 +381,8 @@ window.addEventListener("drop", (e) => {
   e.preventDefault();
   const list = Array.from(e.dataTransfer.files);
   if (!list.length) return;
-  if (active === "shell" && shell.page === "dump") shell.open(list[0]);
+  if (active === "shell" && shell.page === "timer") timerTrace.open(list[0]);
+  else if (active === "shell" && shell.page === "dump") shell.open(list[0]);
   else if (active === "shell" && shell.page === "trace") openTrace(list[0]);
   else if (active === "memory" && list.every((f) => /\.bin$/i.test(f.name)))
     memoryView.loadFiles(list).catch(error);

@@ -309,8 +309,6 @@ class ShellDemo {
         return registers.map(display).join("\n");
       case "original":
         return "Demo · use Read UPP ID and A0 to switch to the standard loader";
-      case "run":
-        return "Demo · function call without ARM execution";
       case "special":
         return "Demo · no special function available";
       default:

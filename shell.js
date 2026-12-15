@@ -28,6 +28,12 @@ const shell = (() => {
   for (const item of commands)
     item.onclick = () => {
       if (busy || !inSimulation() || !simulation) return;
+      if (item.dataset.command === "run") {
+        page = "timer";
+        tab("shell");
+        el("timerCode").focus();
+        return;
+      }
       if (page !== "phone") {
         page = "phone";
         tab("shell");
