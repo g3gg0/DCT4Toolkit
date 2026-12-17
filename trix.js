@@ -307,7 +307,9 @@ class Loader {
     await this.wait(true);
     return this.receive(replyLength);
   }
-  async calibrateTimer(entry, image, report) {
+  async calibrateTimer(entry, image, report, { runs = 0, onSample = () => {} } = {}) {
+    if (!Number.isInteger(runs) || runs < 0 || runs > 500)
+      throw Error("Expected 0 to 500 jitter runs");
     if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia" ||
         !image.length || image.length > 4096 || !(entry & 1) ||
         entry < 0x4001 || entry - 1 >= 0x4000 + image.length)
@@ -324,7 +326,7 @@ class Loader {
       const [ack] = await this.#shellRequest(0x31, entry, [], 1);
       if (ack !== 0x55) throw Error("Timer payload did not return successfully");
       const data = await this.readShell(control, config.length);
-      const view = new DataView(data.buffer);
+      const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
       return Array.from({ length: 5 }, (_, i) => view.getUint32(i * 4));
     };
     report("Checking Timer Trace RAM ranges");
@@ -335,17 +337,23 @@ class Loader {
     for (let i = 0; i < image.length; i += 256)
       await write(loadAddress + i, image.subarray(i, i + 256));
     const uploaded = await this.readShell(loadAddress, image.length);
-    if (!uploaded.every((byte, i) => byte === image[i]))
+    if (uploaded.length !== image.length || !uploaded.every((byte, i) => byte === image[i]))
       throw Error("Timer Trace RAM readback did not match the image");
     report("Installing Timer Trace interrupt handler");
     const [init, ok] = await execute(1);
     if (init !== 1 || ok !== 1)
       throw Error("Timer Trace initialization did not set its success flag");
-    report("Measuring timer on the phone");
-    const [command, count, phase, timer, delta] = await execute(2);
-    if (command !== 2 || !count || !delta)
-      throw Error("Timer Trace did not produce a calibration sample");
-    return { count, phase, timer, delta };
+    report("Measuring timer reference on the phone");
+    let reference;
+    for (let i = 0; i <= runs; i++) {
+      const [command, count, phase, timer, delta] = await execute(2);
+      if (command !== 2 || !count || !delta)
+        throw Error("Timer Trace did not produce a calibration sample at run " + i);
+      const sample = { count, phase, timer, delta };
+      if (!i) reference = sample;
+      if (onSample(sample, i) === false) break;
+    }
+    return reference;
   }
   async load(f, onProgress = () => {}) {
     if (!this.matches(f))

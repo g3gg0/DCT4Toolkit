@@ -28,7 +28,8 @@ const timerTrace = (() => {
   el("calibHardware").onclick = () => {
     const current = hardwareSession();
     if (busy || !current) return;
-    if (!window.confirm("Run the ASIC 2 BE Timer Trace on the connected phone? This writes RAM, replaces interrupt vectors and changes clocks. Restart the phone afterwards."))
+    const runs = Number(el("calibRuns").value);
+    if (!window.confirm(`Run one reference calibration and ${runs} jitter runs on the connected UPP 1120?` + " This writes RAM, replaces interrupt vectors and changes clocks. Restart the phone afterwards."))
       return;
     return phoneAction("Calibrate Timer Trace on UPP 1120", async () => {
       const profile = payloads["asic2-be"];
@@ -45,14 +46,45 @@ const timerTrace = (() => {
         set("calibHardwareState", message);
         log(message);
       };
+      const rows = el("calibRows"), measurements = el("calibMeasurements"), stop = el("calibStop");
+      const series = [];
+      let stopped = false;
+      rows.replaceChildren();
+      measurements.hidden = true;
+      el("calibRuns").disabled = true;
+      stop.disabled = !runs;
+      stop.onclick = () => {
+        stopped = stop.disabled = true;
+        set("calibHardwareState", "Stopping after current sample…");
+      };
       try {
-        const { count, delta, phase, timer } = await current.calibrateTimer(profile.entryPoint, bytes, state);
-        el("timerCalibLog").value = `Calib: 0x${fmt(count)} 0x${fmt(delta)} (${fmt(phase)}:${fmt(timer)})`;
-        el("timerCalibRead").onclick();
-        state("Hardware calibration complete · restart the phone after use");
+        await current.calibrateTimer(profile.entryPoint, bytes, state, {
+          runs,
+          onSample(sample, i) {
+            series.push(sample);
+            const { count, delta, phase, timer } = sample;
+            const mismatch = delta !== series[0].delta;
+            const status = !i ? "Reference" : mismatch ? "Delta mismatch" : "OK";
+            const follow = measurements.scrollHeight - measurements.scrollTop <= measurements.clientHeight + 2;
+            const row = rows.insertRow();
+            if (mismatch) row.className = "mismatch";
+            for (const value of [i, count, delta, phase, timer, status])
+              row.insertCell().textContent = value;
+            measurements.hidden = false;
+            if (follow) measurements.scrollTop = measurements.scrollHeight;
+            showCalibration(series);
+            set("calibHardwareState", `Jitter runs ${i}/${runs}`);
+            return !stopped;
+          },
+        });
+        state(`Calibration ${stopped ? "stopped" : "complete"} · ${series.length - 1}/${runs} jitter runs · restart the phone after use`);
       } catch (e) {
         set("calibHardwareState", "Calibration failed · restart the phone before retrying");
         throw e;
+      } finally {
+        el("calibRuns").disabled = false;
+        stop.disabled = true;
+        stop.onclick = null;
       }
     });
   };
@@ -82,20 +114,28 @@ const timerTrace = (() => {
     "CPSR",
     "Calib",
   ];
-  el("timerCalibRead").onclick = () => {
-    const line = el("timerCalibLog").value;
-    const match = /Calib:\s+0x([0-9a-f]{1,8})\s+0x([0-9a-f]{1,8})\s+\(([0-9a-f]{1,8}):([0-9a-f]{1,8})\)/i.exec(line);
-    if (!match) {
-      set("timerCalibResult", "Expected a Calib line with four hex values.");
-      return;
+  function showCalibration([ref, ...runs]) {
+    const lines = [
+      "Reference      " + ref.count + " loops   ·   Timer1 Δ " + ref.delta + " ticks",
+    ];
+    if (runs.length) {
+      const counts = runs.filter(s => s.delta === ref.delta).map(s => s.count).sort((a,b) => a-b);
+      const n = counts.length;
+      lines.push("", "Timer1 match   " + n + "/" + runs.length + " (" +
+        (100*n/runs.length).toFixed(1) + "%)   ·   rejected " + (runs.length-n));
+      if (n) {
+        const mean = counts.reduce((a,b) => a+b, 0) / n;
+        const median = (counts[Math.floor((n-1)/2)] + counts[Math.floor(n/2)]) / 2;
+        const sigma = Math.sqrt(counts.reduce((sum,c) => sum + (c-mean)**2, 0) / n);
+        lines.push("Loop count     min " + counts[0] + "   max " + counts[n-1] +
+          "   mean " + mean.toFixed(2) + "   median " + median,
+          n < 2 ? "Jitter         need two matching runs" :
+          "Jitter         peak-to-peak " + (counts[n-1]-counts[0]) +
+          "   σ " + sigma.toFixed(3) + " loops");
+      } else lines.push("No matching runs · loop statistics unavailable");
     }
-    const [count, delta, phase, timer] = match.slice(1).map(word => parseInt(word, 16));
-    set("timerCalibResult", [
-      "Calib (loop count)   "+count+"   0x"+fmt(count),
-      "System timer delta  "+delta+" ticks   0x"+fmt(delta),
-      "Timer at IRQ        "+fmt(phase, 4)+":"+fmt(timer, 4),
-    ].join("\n"));
-  };
+    set("timerCalibResult", lines.join("\n"));
+  }
   const stride = 72;
   let samples = [],
     order = [],

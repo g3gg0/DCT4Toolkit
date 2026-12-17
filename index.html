@@ -638,16 +638,27 @@ Drop a binary file here or open one from the sidebar.</pre>
             <section id="timerCalibration">
               <h2>1 · Timer calibration</h2>
               <div class="toolbar">
+                <label>Jitter runs
+                  <select id="calibRuns">
+                    <option value="0">Single calibration</option>
+                    <option>10</option><option>25</option><option selected>50</option>
+                    <option>100</option><option>250</option><option>500</option>
+                  </select>
+                </label>
                 <button id="calibHardware" class="primary" data-icon="play" disabled>Calibrate connected UPP 1120</button>
+                <button id="calibStop" disabled>Stop after sample</button>
               </div>
               <small id="calibHardwareState" role="status"></small>
-              <div class="toolbar">
-                <label>Calibration log line
-                  <input type="search" id="timerCalibLog" placeholder="Calib: 0x? 0x? (?:?)">
-                </label>
-                <button id="timerCalibRead">Decode calibration</button>
-              </div>
               <pre id="timerCalibResult" role="status"></pre>
+              <div id="calibMeasurements" hidden>
+                <table aria-label="Timer calibration samples">
+                  <thead><tr>
+                    <th>Run</th><th>Loops</th><th>Timer1 Δ (ticks)</th>
+                    <th>IRQ phase</th><th>IRQ timer</th><th>Status</th>
+                  </tr></thead>
+                  <tbody id="calibRows"></tbody>
+                </table>
+              </div>
             </section>
             <section id="timerPanel">
               <h2>2 · Timer Trace<span id="timerSource">Offline</span></h2>

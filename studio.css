@@ -163,6 +163,13 @@ nav{min-width:0;overflow-x:auto}
 #liveRegisterRows button{margin-top:5px}
 @media(max-width:900px){.live-layout{grid-template-columns:1fr}}
 #shellCommands:has(button:enabled) #commandStatus{color:var(--green)}
+#calibMeasurements{max-height:250px;overflow:auto}
+#calibMeasurements table{border-collapse:collapse;width:100%;font:13px var(--mono);white-space:nowrap}
+#calibMeasurements :is(th,td){text-align:right;padding:5px 14px;border-bottom:1px solid var(--line)}
+#calibMeasurements th{position:sticky;top:0;background:var(--panel)}
+#calibMeasurements :is(th,td):last-child{text-align:left}
+#calibRows tr:first-child{color:var(--blue)}
+#calibRows .mismatch{color:#efa840}
 #timerMessage{margin:10px 15px}
 #timerIndex{flex:1;min-width:100px}
 #timerRegs{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:1px;background:var(--line)}
