@@ -8,6 +8,7 @@ const timerTrace = (() => {
   }
   function showPayload() {
     const payload = payloads[el("timerPayload").value];
+    el("timerObjectSave").disabled = !payload.relocatable;
     set(
       "timerPayloadInfo",
       payload.endianness +
@@ -17,83 +18,88 @@ const timerTrace = (() => {
         fmt(payload.entryPoint),
     );
   }
-  el("timerPayload").onchange = showPayload;
-  el("timerPayloadSave").onclick = () => {
+  function refreshUpload(){
+    el("calibHardware").disabled = busy || !hardwareSession();
+  }
+  function hardwareSession() {
+    return device?.opened && loader?.io === io &&
+      loader?.asic === 0x1120 && loader.liveShell === "u_shell_v5.fia" ? loader : null;
+  }
+  el("calibHardware").onclick = () => {
+    const current = hardwareSession();
+    if (busy || !current) return;
+    if (!window.confirm("Run the ASIC 2 BE Timer Trace on the connected phone? This writes RAM, replaces interrupt vectors and changes clocks. Restart the phone afterwards."))
+      return;
+    return phoneAction("Calibrate Timer Trace on UPP 1120", async () => {
+      const profile = payloads["asic2-be"];
+      const bytes = Uint8Array.from(atob(profile.data), c => c.charCodeAt(0));
+      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      const hash = Array.from(digest, b => fmt(b, 2)).join("").toLowerCase();
+      if (bytes.length !== profile.length || hash !== profile.sha256 ||
+          profile.ramBase !== 0 || profile.loadAddress !== 0x4000 ||
+          profile.controlAddress !== 0x2000 || profile.endianness !== "big")
+        throw Error("Timer Trace image or profile does not match UPP 1120");
+      if (current !== hardwareSession()) throw Error("Shell session changed");
+      set("timerCalibResult", "");
+      const state = (message) => {
+        set("calibHardwareState", message);
+        log(message);
+      };
+      try {
+        const { count, delta, phase, timer } = await current.calibrateTimer(profile.entryPoint, bytes, state);
+        el("timerCalibLog").value = `Calib: 0x${fmt(count)} 0x${fmt(delta)} (${fmt(phase)}:${fmt(timer)})`;
+        el("timerCalibRead").onclick();
+        state("Hardware calibration complete · restart the phone after use");
+      } catch (e) {
+        set("calibHardwareState", "Calibration failed · restart the phone before retrying");
+        throw e;
+      }
+    });
+  };
+  el("timerPayload").onchange = () => {
+    showPayload();
+    refreshUpload();
+  };
+
+  function saveBuild(relocatable) {
     const name = el("timerPayload").value;
-    const payload = payloads[name];
-    const bytes = Uint8Array.from(atob(payload.data), (c) => c.charCodeAt(0));
-    if (bytes.length !== payload.length) {
-      error(Error("Trace payload length does not match the manifest"));
+    const profile = payloads[name];
+    const artifact = relocatable ? profile.relocatable : profile;
+    if (!artifact) return;
+    const bytes = Uint8Array.from(atob(artifact.data), (c) => c.charCodeAt(0));
+    if (bytes.length !== artifact.length) {
+      error(Error("Trace artifact length does not match the manifest"));
       return;
     }
-    download("timer-trace-" + name + ".bin", bytes);
-  };
+    const extension = relocatable ? ".rel.o" : ".bin";
+    download("timer-trace-" + name + extension, bytes);
+  }
+  el("timerObjectSave").onclick = () => saveBuild(true);
+  el("timerPayloadSave").onclick = () => saveBuild(false);
   showPayload();
   const names = [
     ...Array.from({ length: 16 }, (_, i) => "R" + i),
     "CPSR",
-    "Timer",
+    "Calib",
   ];
+  el("timerCalibRead").onclick = () => {
+    const line = el("timerCalibLog").value;
+    const match = /Calib:\s+0x([0-9a-f]{1,8})\s+0x([0-9a-f]{1,8})\s+\(([0-9a-f]{1,8}):([0-9a-f]{1,8})\)/i.exec(line);
+    if (!match) {
+      set("timerCalibResult", "Expected a Calib line with four hex values.");
+      return;
+    }
+    const [count, delta, phase, timer] = match.slice(1).map(word => parseInt(word, 16));
+    set("timerCalibResult", [
+      "Calib (loop count)   "+count+"   0x"+fmt(count),
+      "System timer delta  "+delta+" ticks   0x"+fmt(delta),
+      "Timer at IRQ        "+fmt(phase, 4)+":"+fmt(timer, 4),
+    ].join("\n"));
+  };
   const stride = 72;
   let samples = [],
     order = [],
     generation = 0;
-
-  // Interpret a bounded arithmetic subset in local registers only.
-  function simulate(text) {
-    const tokens = text.trim().split(/\s+/);
-    if (!tokens.every((t) => /^[0-9a-f]{4}$/i.test(t)))
-      throw Error("Enter four hex digits per Thumb instruction.");
-    const code = tokens.map((t) => parseInt(t, 16));
-    const regs = new Uint32Array(18);
-    const rows = [];
-    let pc = 0,
-      flags = 0x30;
-    for (let tick = 0; tick < 10000; tick++) {
-      const op = code[pc];
-      if (op === undefined)
-        throw Error("PC outside program. End with BX LR (4770).");
-      regs[15] = pc * 2;
-      regs[16] = flags;
-      regs[17] = tick;
-      rows.push(regs.slice());
-      if (op === 0x4770) return rows;
-      const group = op >>> 11;
-      const dest = (op >>> 8) & 7;
-      const imm = op & 255;
-      let next = pc + 1;
-      if (group >= 4 && group <= 7) {
-        const a = regs[dest];
-        const subtract = group === 5 || group === 7;
-        const result = (group === 4 ? imm : subtract ? a - imm : a + imm) >>> 0;
-        if (group !== 5) regs[dest] = result;
-        flags =
-          (flags & 0x30000000) |
-          0x30 |
-          (result & 0x80000000) |
-          (result === 0 ? 0x40000000 : 0);
-        if (group !== 4) {
-          const carry = subtract ? a >= imm : result < a;
-          const overflow =
-            (subtract ? a ^ imm : ~(a ^ imm)) & (a ^ result) & 0x80000000;
-          flags =
-            (flags & 0xc0000030) |
-            (carry ? 0x20000000 : 0) |
-            (overflow ? 0x10000000 : 0);
-        }
-      } else if ((op & 0xfe00) === 0xd000) {
-        const zero = !!(flags & 0x40000000);
-        if (zero === !(op & 256)) next = pc + 2 + ((imm << 24) >> 24);
-      } else if (group === 28) {
-        next = pc + 2 + ((op << 21) >> 21);
-      } else
-        throw Error(
-          "Unsupported instruction " + fmt(op, 4) + " at " + fmt(pc * 2),
-        );
-      pc = next;
-    }
-    throw Error("Stopped after 10,000 instructions.");
-  }
 
   function parse(buffer, binary) {
     const bytes = new Uint8Array(buffer);
@@ -112,11 +118,11 @@ const timerTrace = (() => {
           words.length !== 18 ||
           !words.every((w) => /^0x[0-9a-f]{8}$/i.test(w))
         )
-          throw Error("Expected 18 hex words per TriX row.");
+          throw Error("Expected 18 hex words per register row.");
         rows.push(Uint32Array.from(words, (w) => Number(w)));
       }
       if (rows.length) return rows;
-      throw Error("No TriX register rows found.");
+      throw Error("No register rows found.");
     }
     if (bytes.length % stride)
       throw Error("Incomplete RBUF sample. Expected multiples of 72 bytes.");
@@ -201,14 +207,6 @@ const timerTrace = (() => {
       if (token === generation) set("timerMessage", e.message);
     }
   }
-  el("timerRun").onclick = () => {
-    generation++;
-    try {
-      display(simulate(el("timerCode").value), "Thumb simulation");
-    } catch (e) {
-      set("timerMessage", e.message);
-    }
-  };
   el("timerOpen").onclick = () => el("timerFile").click();
   el("timerFile").onchange = (e) => {
     const file = e.target.files[0];
@@ -244,5 +242,5 @@ const timerTrace = (() => {
       "text/csv",
     );
   };
-  return { open };
+  return { open, refreshUpload };
 })();

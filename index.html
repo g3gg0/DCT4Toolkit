@@ -116,43 +116,20 @@
           <button data-shell="timer" data-icon="wave">Timer Trace</button>
         </div>
         <div id="shellCommands" class="group" data-view="shell" hidden>
-          <h2>TriX · Live-Shell <span id="commandStatus">Inactive</span></h2>
+          <h2>Live Shell <span id="commandStatus">Inactive</span></h2>
           <details open>
             <summary>Memory</summary>
             <button data-command="read" disabled>Read Mem</button>
             <button data-command="address" disabled>Change read address</button>
             <button data-command="length" disabled>Change read bytes</button>
             <button data-command="live" disabled>Live Memory view</button>
-            <button data-command="areas" disabled>Scan for memory areas</button>
-            <button data-command="crypt" disabled>
-              Scan for Flashcrypt init
-            </button>
-            <button data-command="memory" disabled>Dump Memory to file</button>
-            <button data-command="byte" disabled>Set Byte</button>
-            <button data-command="half" disabled>Set Half</button>
-            <button data-command="word" disabled>Set Word</button>
-            <button data-command="run" disabled>Run function</button>
-          </details>
-          <details>
-            <summary>Dump Menu</summary>
-            <button data-command="raw" disabled>Dump raw flash</button>
-            <button data-command="plain" disabled>Dump decrypted flash</button>
-          </details>
-          <details>
-            <summary>Loader Menu</summary>
-            <button data-command="original" disabled>Load original 3rd</button>
-            <button data-command="msid" disabled>Get MSID info</button>
           </details>
           <details>
             <summary>Register Menu</summary>
-            <button data-command="init" disabled>Init Phone</button>
-            <button data-command="scan" disabled>Scan</button>
             <button data-command="cbusc" disabled>Dump CBUSC</button>
             <button data-command="dspmif" disabled>Dump DSPMIF</button>
             <button data-command="ctsi" disabled>Dump CTSI</button>
             <button data-command="crypto" disabled>Dump CRYPTO</button>
-            <button data-command="special" disabled>Special</button>
-            <button data-command="all" disabled>Dump all</button>
           </details>
         </div>
         <div data-view="dump" hidden>
@@ -226,7 +203,7 @@
             ><input id="trace" type="file" hidden />
             <button id="csv" data-icon="save" disabled>Export CSV</button>
             <small
-              >TriX · k_lcd_irq_count<br />From 0x4C000 · 328 B per
+              >IRQ register snapshots<br />From 0x4C000 · 328 B per
               record</small
             >
           </div>
@@ -541,13 +518,41 @@
                 <button id="shellSecond" data-icon="play">
                   2nd Loader · A0
                 </button>
-                <button id="shellThird" data-icon="play">3rd Loader</button>
+                <button id="shellThird" data-icon="play">3rd Loader · A1</button>
                 <small id="shellState"></small>
               </div>
             </section>
-            <section id="simOutput" hidden>
-              <h2>Emulation · ASIC 2<span id="simTitle"></span></h2>
-              <pre id="simResult" role="status"></pre>
+            <section id="liveMemory" aria-label="Live memory view" hidden>
+              <h2>Live Memory</h2>
+              <div class="toolbar">
+                <label>Region <select id="liveRegion"></select></label>
+                <label>Hex address <input id="liveAddress" value="00000000" maxlength="10" size="10" /></label>
+                <label>Bytes <input id="liveLength" type="number" min="1" max="4096" value="64" /></label>
+                <label>Hex width <select id="liveWidth"><option value="1">8 bit</option><option value="2">16 bit</option><option value="4">32 bit</option></select></label>
+                <button id="livePrev">Previous</button>
+                <button id="liveNext">Next</button>
+                <button id="liveRefresh">Read once</button>
+                <button id="liveStart">Auto-refresh</button>
+                <button id="liveStop" disabled>Pause</button>
+              </div>
+              <small id="liveStatus" role="status"></small>
+              <div class="live-layout">
+                <aside>
+                  <h3 id="liveMapTitle">Memory map</h3>
+                  <div id="liveMap"></div>
+                </aside>
+                <div>
+                  <pre id="liveHex" aria-label="Memory bytes"></pre>
+                  <section id="liveRegisters" hidden>
+                    <h3 id="liveRegisterTitle">Registers</h3>
+                    <div id="liveRegisterRows"></div>
+                  </section>
+                </div>
+              </div>
+            </section>
+            <section id="shellOutput" hidden>
+              <h2><b id="shellOutputMode"></b><span id="shellOutputTitle"></span></h2>
+              <pre id="shellResult" role="status"></pre>
             </section>
             <div class="steps">
               <div>01 · Connection<strong id="boxStep">Offline</strong></div>
@@ -630,24 +635,36 @@ Drop a binary file here or open one from the sidebar.</pre>
             </section>
           </div>
           <div data-view="timer" hidden>
-            <section id="timerPanel">
-              <h2>Timer Trace<span id="timerSource">Offline</span></h2>
+            <section id="timerCalibration">
+              <h2>1 · Timer calibration</h2>
               <div class="toolbar">
-                <label for="timerPayload">Built RAM payload</label>
+                <button id="calibHardware" class="primary" data-icon="play" disabled>Calibrate connected UPP 1120</button>
+              </div>
+              <small id="calibHardwareState" role="status"></small>
+              <div class="toolbar">
+                <label>Calibration log line
+                  <input type="search" id="timerCalibLog" placeholder="Calib: 0x? 0x? (?:?)">
+                </label>
+                <button id="timerCalibRead">Decode calibration</button>
+              </div>
+              <pre id="timerCalibResult" role="status"></pre>
+            </section>
+            <section id="timerPanel">
+              <h2>2 · Timer Trace<span id="timerSource">Offline</span></h2>
+              <div class="toolbar">
+                <label for="timerPayload">Timer Trace build</label>
                 <select
                   id="timerPayload"
                   aria-label="Trace payload profile"
                 ></select>
+                <button id="timerObjectSave" data-icon="save" class="primary">
+                  Save relocatable ELF
+                </button>
                 <button id="timerPayloadSave" data-icon="save">
-                  Save payload BIN
+                  Save fixed-address BIN
                 </button>
                 <small id="timerPayloadInfo"></small>
               </div>
-              <p>
-                Saving a payload does not run it on the phone. Hardware
-                execution requires a compatible RAM shell. The trace changes
-                interrupt vectors and clocks.
-              </p>
               <div class="toolbar">
                 <button id="timerOpen" data-icon="folder">Open trace</button>
                 <input id="timerFile" type="file" hidden />
@@ -655,31 +672,10 @@ Drop a binary file here or open one from the sidebar.</pre>
                   Save RBUF
                 </button>
                 <button id="timerCSV" disabled>Export CSV</button>
-                <small>TriX RBUF · 72 B per sample · big endian</small>
+                <small>RBUF · 72 B per sample · big endian</small>
               </div>
-              <details open>
-                <summary>
-                  Local Thumb simulation · one tick per instruction
-                </summary>
-                <div class="toolbar">
-                  <label
-                    >Thumb-16
-                    <input
-                      type="search"
-                      id="timerCode"
-                      value="2000 2105 3001 3901 D1FC 4770"
-                  /></label>
-                  <button id="timerRun" data-icon="play" class="primary">
-                    Run trace
-                  </button>
-                  <small
-                    >MOVS, CMP, ADDS, SUBS (immediate), BEQ, BNE, B, BX
-                    LR</small
-                  >
-                </div>
-              </details>
               <p id="timerMessage" role="status">
-                Open a binary RBUF or TriX register log, or run the sample loop.
+                Open a binary RBUF or text register log.
               </p>
             </section>
             <section id="timerViewer" hidden>
@@ -695,7 +691,7 @@ Drop a binary file here or open one from the sidebar.</pre>
                 />
                 <select id="timerSort" aria-label="Sort samples">
                   <option value="source">Capture order</option>
-                  <option value="17">Timer</option>
+                  <option value="17">Calib</option>
                   <option value="15">R15 · PC</option>
                 </select>
                 <label class="toggle"
@@ -765,10 +761,10 @@ Drop a binary file here or open one from the sidebar.</pre>
     <script src="catalog.js"></script>
     <script src="trix.js"></script>
     <script src="ufs.js"></script>
-    <script src="emulator.js"></script>
     <script src="panel.js"></script>
     <script src="references.js"></script>
     <script src="memory.js"></script>
+    <script src="asic_profiles.js"></script>
     <script src="shell.js"></script>
     <script src="shell_inventory.js"></script>
     <script src="assets/payloads.js"></script>

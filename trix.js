@@ -44,7 +44,7 @@ function parseFIA(name, buffer) {
     flash = new Set();
   if (type === 0xa1 && !description.includes(" BT ")) {
     for (let i = 0x44; i + 4 < Math.min(0x400, body.length); i += 16) {
-      const id = view.getUint32(end + i, true); // TFIA::CheckFlashID on x86
+      const id = view.getUint32(end + i);
       if (id === 0x11111111) break;
       if (id !== 0 && id !== 0xffffffff) flash.add(id);
     }
@@ -95,8 +95,9 @@ class Loader {
   get third() {
     return this.confirmed[1]?.name;
   }
-  get simulatedShell() {
-    return this.confirmed[1]?.kind === "shell" ? this.third : null;
+  get liveShell() {
+    const file = this.confirmed[1];
+    return file?.kind === "shell" && file.body ? file.name : null;
   }
   stageLabel(index) {
     const file = this.confirmed[index];
@@ -207,11 +208,143 @@ class Loader {
     )
       return false;
     if (this.stage === 0) return f.type === 0xa0;
-    return (
-      this.stage === 1 &&
-      f.type === 0xa1 &&
-      this.config.chips.some((c) => f.flash.has(c.id))
+    return this.stage === 1 && this.supportsA1(f);
+  }
+  matchingFlashChip(file) {
+    const chips = this.config?.chips ?? [];
+    return chips.find(({ id }) => file.flash.has(id)) ?? chips.find(({ id }) => {
+      // Preserve the legacy x86 TFIA::CheckFlashID comparison.
+      const swapped = ((id >>> 24) | ((id >>> 8) & 0xff00) |
+        ((id & 0xff00) << 8) | ((id & 255) << 24)) >>> 0;
+      return file.flash.has(swapped);
+    });
+  }
+  supportsA1(file) {
+    return file?.type === 0xa1 && file.asics.includes(this.asic) &&
+      (file.kind === "shell" ? file.ids?.includes(fmt(this.asic, 4))
+        : !!this.matchingFlashChip(file));
+  }
+  async readShell(address, length, halfwords = false) {
+    if (!this.liveShell) throw Error("Live shell required");
+    if (
+      !Number.isInteger(address) || address < 0 ||
+      !Number.isInteger(length) || length < 1 || length > 4096 ||
+      address + length > 0x100000000
+    )
+      throw Error("Invalid read range (1–4096 bytes)");
+    if (halfwords && (address % 2 || length % 2))
+      throw Error("Register reads require an even address and length");
+    if (halfwords && length >= 32 && this.asic === 0x1120 &&
+        this.liveShell === "u_shell_v5.fia")
+      return this.#readShellHalfwordBlock(address, length);
+    const result = new Uint8Array(length);
+    const step = halfwords ? 2 : length;
+    for (let offset = 0; offset < length; offset += step) {
+      const start = address + offset;
+      const args = [];
+      if (!halfwords) args.push(length >> 8, length & 255);
+      const reply = await this.#shellRequest(halfwords ? 0x37 : 0x30, start, args, step + 2);
+      const bytes = reply.slice(0, step);
+      const sum = bytes.reduce((total, byte) => total + byte, 0) & 65535;
+      if (sum !== (reply[step] << 8 | reply[step + 1]))
+        throw Error("Shell read checksum mismatch at 0x" + fmt(start));
+      result.set(bytes, offset);
+    }
+    return result;
+  }
+  async #readShellHalfwordBlock(address, length) {
+    const codeAddress = 0x30000, bufferAddress = 0x30100;
+    const image = Uint8Array.of(
+      0x48, 0x04, 0x49, 0x05, 0x4a, 0x05, 0x88, 0x03, 0x80, 0x0b,
+      0x30, 0x02, 0x31, 0x02, 0x42, 0x90, 0xd1, 0xf9, 0x47, 0x70,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     );
+    const view = new DataView(image.buffer);
+    view.setUint32(20, address);
+    view.setUint32(24, bufferAddress);
+    view.setUint32(28, address + length);
+    const savedCode = await this.readShell(codeAddress, image.length);
+    const savedBuffer = await this.readShell(bufferAddress, length);
+    const write = async (start, bytes) => {
+      for (let offset = 0; offset < bytes.length; offset += 256) {
+        const chunk = bytes.subarray(offset, offset + 256);
+        const [ack] = await this.#shellRequest(0x32, start + offset,
+          [chunk.length >> 8, chunk.length & 255, ...chunk], 1);
+        if (ack !== 0x55) throw Error("Scratch RAM write rejected at 0x" + fmt(start + offset));
+      }
+    };
+    const verify = async (start, bytes) => {
+      const actual = await this.readShell(start, bytes.length);
+      if (!actual.every((byte, i) => byte === bytes[i]))
+        throw Error("Scratch RAM verification failed at 0x" + fmt(start));
+    };
+    try {
+      await write(codeAddress, image);
+      await verify(codeAddress, image);
+      const [ack] = await this.#shellRequest(0x31, codeAddress | 1, [], 1);
+      if (ack !== 0x55) throw Error("Register reader did not return successfully");
+      const result = await this.readShell(bufferAddress, length);
+      await write(codeAddress, savedCode);
+      await write(bufferAddress, savedBuffer);
+      await verify(codeAddress, savedCode);
+      await verify(bufferAddress, savedBuffer);
+      return result;
+    } catch (error) {
+      throw Error("Register block read failed; scratch RAM may not be restored. " +
+        "Restart the phone. " + error.message, { cause: error });
+    }
+  }
+  async #shellRequest(op, address, args, replyLength) {
+    const params = [address >>> 24, (address >>> 16) & 255,
+      (address >>> 8) & 255, address & 255, ...args];
+    const check = ~params.reduce((sum, byte) => sum + byte, 0) & 255;
+    const cmd = [op, ...params, check];
+    await this.wait(true);
+    await this.packet([0x74, this.speeds[2][1], 0, cmd.length >> 8, cmd.length & 255, ...cmd], 0);
+    await this.wait(false);
+    await this.receive(1);
+    await this.wait(true);
+    return this.receive(replyLength);
+  }
+  async calibrateTimer(entry, image, report) {
+    if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia" ||
+        !image.length || image.length > 4096 || !(entry & 1) ||
+        entry < 0x4001 || entry - 1 >= 0x4000 + image.length)
+      throw Error("Timer calibration requires the ASIC 2 BE profile on UPP 1120");
+    const control = 0x2000, loadAddress = 0x4000;
+    const write = async (address, bytes) => {
+      const [ack] = await this.#shellRequest(0x32, address, [bytes.length >> 8, bytes.length & 255, ...bytes], 1);
+      if (ack !== 0x55) throw Error("Timer RAM write rejected at 0x" + fmt(address));
+    };
+    const execute = async (command) => {
+      const config = new Uint8Array(20);
+      new DataView(config.buffer).setUint32(0, command);
+      await write(control, config);
+      const [ack] = await this.#shellRequest(0x31, entry, [], 1);
+      if (ack !== 0x55) throw Error("Timer payload did not return successfully");
+      const data = await this.readShell(control, config.length);
+      const view = new DataView(data.buffer);
+      return Array.from({ length: 5 }, (_, i) => view.getUint32(i * 4));
+    };
+    report("Checking Timer Trace RAM ranges");
+    for (const [address, length] of [[0x20, 28], [0x7e0, 32], [0xfe0, 32], [control, 20],
+      [loadAddress, image.length], [0x4b5a0, 0x158]])
+      await this.readShell(address, length);
+    report("Uploading and verifying Timer Trace RAM image");
+    for (let i = 0; i < image.length; i += 256)
+      await write(loadAddress + i, image.subarray(i, i + 256));
+    const uploaded = await this.readShell(loadAddress, image.length);
+    if (!uploaded.every((byte, i) => byte === image[i]))
+      throw Error("Timer Trace RAM readback did not match the image");
+    report("Installing Timer Trace interrupt handler");
+    const [init, ok] = await execute(1);
+    if (init !== 1 || ok !== 1)
+      throw Error("Timer Trace initialization did not set its success flag");
+    report("Measuring timer on the phone");
+    const [command, count, phase, timer, delta] = await execute(2);
+    if (command !== 2 || !count || !delta)
+      throw Error("Timer Trace did not produce a calibration sample");
+    return { count, phase, timer, delta };
   }
   async load(f, onProgress = () => {}) {
     if (!this.matches(f))

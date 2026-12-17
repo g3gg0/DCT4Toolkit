@@ -1,5 +1,6 @@
 ﻿"use strict";
 const library = [];
+const decodeFia = (data) => Uint8Array.from(atob(data), (c) => c.charCodeAt(0)).buffer;
 function addFile(name, buffer, local = false) {
   const f = parseFIA(name, buffer);
   const kind = f.type === 0xa0 ? "second" : "flash";
@@ -17,7 +18,7 @@ if (typeof catalog !== "undefined") {
     try {
       addFile(
         name,
-        Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0)).buffer,
+        decodeFia(encoded),
         true,
       );
     } catch (e) {
@@ -25,31 +26,27 @@ if (typeof catalog !== "undefined") {
     }
   }
 }
-// Shell entries contain header metadata only. They never enter the transport catalog.
-const shellHeaders = shellInventory.map((item) => {
-  const header = item.header
-    ? parseFIAHeader(
-        Uint8Array.from(atob(item.header), (c) => c.charCodeAt(0)).buffer,
-      )
-    : null;
-  return {
-    ...item,
-    ...header,
-    kind: "shell",
-    key: "shell:" + item.name,
-    asics: header?.asics ?? [],
-  };
-});
-function entries() {
-  return [...library, ...shellHeaders];
+for (const { name, arch, ids, sha256, data } of shellInventory) {
+  try {
+    const buffer = decodeFia(data);
+    const file = parseFIA(name, buffer);
+    if (file.type !== 0xa1 || !ids.every((id) => file.asics.includes(parseInt(id, 16))))
+      throw Error("Shell loader does not match its catalog entry");
+    library.push({
+      ...file, arch, ids, sha256, buffer, size: buffer.byteLength,
+      kind: "shell", key: "shell:" + name, local: true,
+    });
+  } catch (e) {
+    log(name + " · " + e.message, "NOTICE");
+  }
 }
 function selected() {
-  return entries().find((file) => file.key === el("fia").value);
+  return library.find((file) => file.key === el("fia").value);
 }
 function shellFilter() {
   const picker = el("shellUpp");
   const previous = picker.dataset.preview || "";
-  const ids = new Set(entries().flatMap((file) => file.asics));
+  const ids = new Set(library.flatMap((file) => file.asics));
   if (loader?.asic != null) ids.add(loader.asic);
   const choices = Array.from(ids)
     .sort((a, b) => a - b)
@@ -72,7 +69,7 @@ function candidateReason(file, id) {
     return loader?.stage > 0 ? "Second boot complete" : "A0 · UPP ID matches";
   if (!loader?.config)
     return "A1 · UPP ID matches; check the flash ID after second boot";
-  const chip = loader.config.chips.find((c) => file.flash.has(c.id));
+  const chip = loader.matchingFlashChip(file);
   return chip
     ? "A1 · UPP ID and flash ID " + fmt(chip.id) + " match"
     : "A1 · No matching flash ID";
@@ -82,7 +79,7 @@ function renderFiles() {
   const old = selected();
   const pattern = el("search").value.trim().toLowerCase().replace(/^0x/, "");
   const id = shellFilter();
-  const files = entries();
+  const files = library;
   const visible = files.filter((file) => {
     const terms = [
       file.name,
@@ -93,15 +90,14 @@ function renderFiles() {
       return false;
     if (id != null && !file.asics.includes(id)) return false;
     if (loader?.asic == null) return true;
-    if (loader.stage === 2) return file === loader.confirmed[1];
-    if (file.kind === "shell") return loader.stage === 1;
+    if (loader.stage >= 1) return loader.supportsA1(file);
     return loader.matches(file) || loader.pendingFile === file;
   });
   const groups = [];
   for (const [kind, label] of [
     ["second", "A0 · Second Boot"],
-    ["flash", "A1 · Flash Loader"],
-    ["shell", "TriX · Shell Loader"],
+    ["flash", "A1 · Stock Flash Loader"],
+    ["shell", "A1 · Shell Loader"],
   ]) {
     const filesInGroup = visible.filter((file) => file.kind === kind);
     if (!filesInGroup.length) continue;
@@ -115,14 +111,19 @@ function renderFiles() {
     groups.push(group);
   }
   picker.replaceChildren(...groups);
+  const preferred = active === "shell" && loader?.stage === 1
+    ? visible.find((file) => file.kind === "shell")
+    : null;
   if (visible.includes(old)) picker.value = old.key;
+  else if (visible.includes(loader?.confirmed[1])) picker.value = loader.confirmed[1].key;
+  else if (preferred) picker.value = preferred.key;
   else if (picker.options.length) picker.selectedIndex = 0;
   set("summary", visible.length + " / " + files.length);
   set(
     "source",
     library.filter((f) => f.local).length +
-      " local TriX files available · " +
-      library.filter((f) => !f.local).length +
+      " local FIA files available · " +
+      library.filter((f) => f.local === false).length +
       " imported",
   );
   showFile();
@@ -187,17 +188,12 @@ function renderFileDetails(file) {
     const [name, decode] = known[id] ?? [fmt(id, 2)];
     addRow(name, decode?.(bytes) ?? "", hex(bytes), id);
   }
-  if (file.flash && file.type === 0xa1)
+  if (file.flash && file.kind === "flash")
     addRow(
       "Flash IDs",
-      [...file.flash].map((id) => fmt(id)).join(" ") || "no IDs found by TriX",
+      [...file.flash].map((id) => fmt(id)).join(" ") || "No flash IDs listed",
       "",
     );
-}
-function canSimulateShell(item) {
-  return (
-    device instanceof EmulatedTwister && device.canSimulateShell(loader, item)
-  );
 }
 function showFile() {
   const f = selected();
@@ -210,19 +206,18 @@ function showFile() {
         : "Load A0",
   );
   const info = f?.kind === "shell" ? f : null;
-  el("load").disabled =
-    busy || !(info ? canSimulateShell(info) : loader?.matches(f));
+  el("load").disabled = busy || !loader?.matches(f);
   el("saveFia").disabled = !f?.buffer;
   renderFileDetails(f);
   shell.refresh();
 
   if (info) {
     const status =
-      loader?.simulatedShell === info.name
-        ? "A1 · Shell simulated"
-        : canSimulateShell(info)
-          ? "Simulate as third loader"
-          : "TriX · Shell Loader · File Information";
+      loader?.liveShell === info.name
+        ? "A1 · Live shell active"
+        : loader?.stage === 2
+          ? "A1 · Compatible · Detect the phone again before switching"
+          : valueForShell(info);
     set("shellReason", status);
     set("hint", status);
     return;
@@ -230,8 +225,8 @@ function showFile() {
   const value = el("shellUpp").value;
   set(
     "shellReason",
-    loader?.stage === 2
-      ? "A1 active"
+    loader?.stage === 2 && f === loader.confirmed[1]
+      ? "A1 · Selected loader active"
       : candidateReason(f, value === "" ? null : Number(value)),
   );
   set(
@@ -247,6 +242,11 @@ function showFile() {
             : "A0 must match the ASIC ID.",
   );
 }
+function valueForShell(file) {
+  return loader?.stage === 1 && loader.supportsA1(file)
+    ? "A1 · Shell Loader · UPP ID matches"
+    : "A1 · Shell Loader · Start after a matching A0";
+}
 el("fia").onchange = showFile;
 el("search").oninput = renderFiles;
 el("saveFia").onclick = () => download(selected().name, selected().buffer);
@@ -255,6 +255,11 @@ async function importFiles(files) {
   const count = library.length;
   for (const f of files) {
     try {
+      if (library.some((entry) => entry.kind === "shell" &&
+          entry.name.toLowerCase() === f.name.toLowerCase())) {
+        log(f.name + " · Shell loader is already in the local catalog");
+        continue;
+      }
       addFile(f.name, await f.arrayBuffer());
     } catch (e) {
       error(Error(f.name + " · " + e.message));
@@ -270,21 +275,12 @@ el("files").onchange = async (e) => {
 };
 el("load").onclick = () => {
   const f = selected();
-  if (f?.kind === "shell") {
-    if (!canSimulateShell(f)) return;
-    return run("Simulate shell startup", async () => {
-      device.simulateShell(loader, f);
-      mode = "Flash · A1 · Shell simuliert";
-      el("search").value = "";
-      log(f.name + " · A1 startup simulated", "OK");
-    });
-  }
   if (!loader?.matches(f)) return;
   return phoneAction("Transferring " + f.name, async () => {
     const current = loader;
     await current.load(f, showLoaderStages);
     if (loader !== current) throw Error("Loader session changed");
-    mode = "Flash · " + fmt(f.type, 2);
+    mode = current.liveShell ? "Flash · A1 · Shell" : "Flash · " + fmt(f.type, 2);
     el("search").value = "";
     log(f.name + " · startup confirmed", "OK");
   });

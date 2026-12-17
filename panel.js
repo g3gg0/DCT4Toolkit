@@ -88,10 +88,7 @@ function log(text, type = "INFO") {
 }
 function download(name, data, type = "application/octet-stream") {
   const a = document.createElement("a");
-  a.download =
-    device?.emulated && name.startsWith("twister-")
-      ? "emulation-" + name
-      : name;
+  a.download = name;
   a.href = URL.createObjectURL(new Blob([data], { type }));
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
@@ -301,16 +298,9 @@ function refresh() {
   const connected = !!io && io.d.opened;
   document.body.classList.toggle("online", connected);
   document.body.classList.toggle("linked", loader?.asic != null);
-  document.body.classList.toggle("emulating", !!device?.emulated);
   set(
     "state",
-    device?.emulated
-      ? "Emulation · ASIC 2"
-      : connected
-        ? "Connected"
-        : device?.opened
-          ? "USB open"
-          : "Offline",
+    connected ? "Connected" : device?.opened ? "USB open" : "Offline",
   );
   set("product", device?.productName || "UFS2 SarasSoft");
   set(
@@ -326,9 +316,7 @@ function refresh() {
   set("stats", "TX " + (io?.tx || 0) + " B · RX " + (io?.rx || 0) + " B");
   button("start", device?.opened ? "Disconnect" : "Connect");
   el("start").disabled = busy;
-  el("start").title = device?.opened
-    ? "Disconnect"
-    : "Right-click to emulate Twister · ASIC 2";
+  el("start").title = device?.opened ? "Disconnect" : "Connect";
   el("choose").disabled = busy || !navigator.usb || !!device?.opened;
   el("choose").title = device?.opened
     ? "Disconnect before switching devices"
@@ -395,11 +383,7 @@ async function run(title, fn) {
     await fn();
     set(
       "foot",
-      device?.emulated
-        ? "Emulation · Twister V2.6 · UPP 1120"
-        : navigator.usb
-          ? "WebUSB ready"
-          : "WebUSB unavailable",
+      navigator.usb ? "WebUSB ready" : "WebUSB unavailable",
     );
   } catch (e) {
     if (e.name === "NotFoundError" && !device?.opened)
@@ -433,30 +417,18 @@ async function initialize(identifyOnly = false) {
     throw e;
   }
 }
-let savedDevice = null;
-async function emulate() {
-  savedDevice = device;
-  device = new EmulatedTwister();
-  log(
-    "EMULATION · Twister V2.6 · ASIC 2 · UPP 1120 · synthetic data",
-    "NOTICE",
-  );
-  await connect();
-}
 async function connect(choose = false) {
   if (!device || choose) {
     if (!navigator.usb)
-      throw Error("WebUSB unavailable · right-click for emulation");
+      throw Error("WebUSB unavailable");
     const picked = await navigator.usb.requestDevice({ filters: [filter] });
     device = picked;
   }
   resetInfo();
-  if (!device.emulated) {
-    preferred = { serial: device.serialNumber || "" };
-    prefs.save("device", preferred);
-    resume = true;
-    prefs.save("resume", true);
-  }
+  preferred = { serial: device.serialNumber || "" };
+  prefs.save("device", preferred);
+  resume = true;
+  prefs.save("resume", true);
   const next = new Twister(device, log, update);
   try {
     await next.open();
@@ -474,15 +446,6 @@ async function connect(choose = false) {
 }
 async function disconnect() {
   if (device?.opened) await device.close();
-  if (device?.emulated) {
-    device = savedDevice;
-    savedDevice = null;
-    io = null;
-    resetInfo();
-    invalidate("Offline");
-    log("Emulation ended", "USB");
-    return;
-  }
   resume = false;
   prefs.save("resume", false);
   io = null;
@@ -497,10 +460,6 @@ async function restore() {
   refresh();
   if (resume) await run("Reconnect USB", () => connect());
 }
-el("start").oncontextmenu = (event) => {
-  event.preventDefault();
-  if (!busy && !device?.opened) return run("Emulate Twister", emulate);
-};
 el("start").onclick = () =>
   device?.opened
     ? run("Disconnect", disconnect)
