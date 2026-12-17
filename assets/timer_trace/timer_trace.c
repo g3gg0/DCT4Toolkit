@@ -321,6 +321,18 @@ arm_irq_handler ( )
 }
 
 
+/*
+ * Timing improvement ideas:
+ * Use a test target with two successive instructions that set distinct
+ * register markers. Sweep the delay near the calibrated count and repeat
+ * each candidate. Choose the middle of a repeatable first-marker-only
+ * window. Report when there is no stable window. If one loop iteration
+ * is too coarse, try shorter delay increments and measure again.
+ *
+ * Reject timer-delta outliers separately. Check the markers, saved CPSR
+ * and saved PC with the IRQ return-address offset accounted for before
+ * accepting a sample as a single step.
+ */
 void 
 timing_step ( unsigned int delay )
 {
@@ -447,6 +459,14 @@ timing_step ( unsigned int delay )
 
 }
 
+/*
+ * The ADD/BPL loop and the register loads here differ from the SUB/BNE
+ * loop and post-loop register loads in timing_step. Treat the captured
+ * loop count as a starting point for the sweep, not a duration in cycles.
+ * For a closer calibration, use the same timer setup, loop, register
+ * loads and branch as the measurement path, with a known test target.
+ * Keep the system-timer delta as a separate measurement.
+ */
 void 
 timing_calib ( )
 {
