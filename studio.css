@@ -110,16 +110,9 @@ option{padding:5px}
 
 
 #shellMenu [aria-pressed=true]{color:var(--blue);background:#263e53;border-color:#42759c}
-[data-view=dump] label{color:var(--dim);font-size:12px;min-width:0}
-[data-view=dump] label input{display:block;width:100%;margin-top:4px;padding:7px 10px;background:#171c22;color:var(--text);border:1px solid #404954;border-radius:4px;font:14px var(--mono)}
-#dumpHex{white-space:pre;overflow:auto;min-height:180px}
-#dumpName{overflow-wrap:anywhere;letter-spacing:0;text-transform:none}
-#dumpPanel .toolbar{gap:8px}
-#dumpPattern{min-width:0;max-width:100%}
 nav button{flex-shrink:0}
 nav{min-width:0;overflow-x:auto}
 @media(min-width:981px) and (max-width:1240px){nav button{padding-inline:7px}.brand{margin-right:0}}
-#shellChanges{max-height:160px;color:var(--green)}
 
 #fia{padding:6px}
 #fia:focus-visible{outline:1px solid var(--blue);outline-offset:-1px}
@@ -141,15 +134,7 @@ nav{min-width:0;overflow-x:auto}
 
 
 
-#shellCommands{gap:4px;grid-template-columns:1fr}
-#shellCommands h2 span{color:var(--dim);font-weight:400}
-#shellCommands summary{cursor:pointer;padding:7px 4px;color:#cbd9e9;font-weight:600}
-#shellCommands summary::marker{color:var(--blue)}
-#shellCommands details+details{border-top:1px solid var(--line)}
-#shellCommands button{width:100%;justify-content:flex-start;min-height:27px;padding:4px 10px;margin-bottom:3px;white-space:normal;text-align:left}
-#shellCommands button:disabled{opacity:1;color:var(--dim);background:#20252c;border-color:var(--line)}
 
-#shellResult{max-height:270px;overflow:auto}
 .live-layout{display:grid;grid-template-columns:minmax(210px,1fr) minmax(0,3fr);gap:12px;padding:0 12px 12px}
 .live-layout h3{margin:8px 0;color:var(--dim);font-size:12px}
 #liveMap{display:grid;gap:3px}
@@ -162,7 +147,6 @@ nav{min-width:0;overflow-x:auto}
 #liveRegisterRows summary{cursor:pointer}
 #liveRegisterRows button{margin-top:5px}
 @media(max-width:900px){.live-layout{grid-template-columns:1fr}}
-#shellCommands:has(button:enabled) #commandStatus{color:var(--green)}
 #calibMeasurements{max-height:250px;overflow:auto}
 #calibMeasurements table{border-collapse:collapse;width:100%;font:13px var(--mono);white-space:nowrap}
 #calibMeasurements :is(th,td){text-align:right;padding:5px 14px;border-bottom:1px solid var(--line)}
@@ -170,6 +154,31 @@ nav{min-width:0;overflow-x:auto}
 #calibMeasurements :is(th,td):last-child{text-align:left}
 #calibRows tr:first-child{color:var(--blue)}
 #calibRows .mismatch{color:#efa840}
+#opStatus,#timerPanel summary{margin:12px 15px}
+#opRuns{width:65px}
+#opGrid{overflow:auto;max-height:420px}
+#opGrid table{border-collapse:collapse;font:13px var(--mono);white-space:nowrap;min-width:100%}
+#opGrid :is(td,th){padding:6px 10px;text-align:right;border-bottom:1px solid var(--line)}
+#opGrid th,#opGrid td:first-child{position:sticky;top:0;background:var(--panel)}
+#opGrid :is(td,th):first-child{left:0}
+#opGrid th{z-index:1}
+#opGrid th:first-child{z-index:2}
+#opGrid :is(td,th){text-align:left;vertical-align:top}
+#opGrid td:first-child{top:auto}
+#opGrid td:nth-child(3){color:var(--blue)}
+#opGrid .sampled td:nth-child(4){color:var(--green)}
+#opGrid .traceBlock td{color:var(--blue);font-weight:700;border-top:1px solid var(--line)}
+#opGrid tbody tr:hover{background:#193731}
+#opGrid .probeOne{margin-left:10px;padding:1px 6px;min-height:22px;color:var(--blue);font-size:12px}
+#opGrid .traceRegisters{--trace-register-width:clamp(60ch,55vw,92ch)}
+#opGrid .traceAnalysisReport{white-space:pre-wrap;overflow-wrap:anywhere;max-width:var(--trace-register-width);margin:8px 0}
+#timerPanel summary{cursor:pointer}
+#opGrid details summary{margin:0;color:var(--blue)}
+#opGrid pre{white-space:pre-wrap;max-width:52ch;max-height:230px;overflow:auto;margin:8px 0}
+#opGrid .traceRegisters pre{width:var(--trace-register-width);max-width:none;max-height:320px}
+#opGrid .traceRegisterDelta{white-space:normal;max-width:var(--trace-register-width);margin-bottom:4px;color:var(--dim)}
+#opGrid .traceRegisterDelta.hasChanges{color:var(--green)}
+#opGrid .regChanged{color:var(--green);background:#193731;font-weight:700;border-bottom:1px solid currentColor;cursor:help}
 #timerMessage{margin:10px 15px}
 #timerIndex{flex:1;min-width:100px}
 #timerRegs{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:1px;background:var(--line)}

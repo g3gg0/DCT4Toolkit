@@ -110,59 +110,9 @@
           <h2>DCT4 Shell</h2>
           <button data-shell="phone" data-icon="phone">UPP &amp; Loader</button>
           <button data-shell="dump" data-icon="chip">Memory Dump</button>
-          <button data-shell="trace" data-icon="wave">
-            Registers &amp; Snapshots
-          </button>
+          <button data-shell="cbus" data-icon="chip">CBUS</button>
+          <button data-shell="cp" data-icon="chip">Coprocessors</button>
           <button data-shell="timer" data-icon="wave">Timer Trace</button>
-        </div>
-        <div id="shellCommands" class="group" data-view="shell" hidden>
-          <h2>Live Shell <span id="commandStatus">Inactive</span></h2>
-          <details open>
-            <summary>Memory</summary>
-            <button data-command="read" disabled>Read Mem</button>
-            <button data-command="address" disabled>Change read address</button>
-            <button data-command="length" disabled>Change read bytes</button>
-            <button data-command="live" disabled>Live Memory view</button>
-          </details>
-          <details>
-            <summary>Register Menu</summary>
-            <button data-command="cbusc" disabled>Dump CBUSC</button>
-            <button data-command="dspmif" disabled>Dump DSPMIF</button>
-            <button data-command="ctsi" disabled>Dump CTSI</button>
-            <button data-command="crypto" disabled>Dump CRYPTO</button>
-          </details>
-        </div>
-        <div data-view="dump" hidden>
-          <div class="group">
-            <h2>Dump · offline</h2>
-            <button id="dumpOpen" class="primary" data-icon="folder">
-              Open dump
-            </button>
-            <input type="file" id="dumpFile" hidden />
-            <label
-              >Base address (hex)<input
-                id="dumpBase"
-                value="00000000"
-                maxlength="10"
-            /></label>
-            <label
-              >Start address (hex)<input
-                id="dumpStart"
-                value="00000000"
-                maxlength="10"
-            /></label>
-            <label
-              >Length (bytes)<input
-                id="dumpLength"
-                type="number"
-                min="1"
-                value="256"
-            /></label>
-            <button id="dumpRead" data-icon="play" disabled>Show range</button>
-            <button id="dumpSave" data-icon="save" disabled>
-              Download range BIN
-            </button>
-          </div>
         </div>
         <div data-view="phoneOnly" hidden>
           <div class="group">
@@ -522,38 +472,6 @@
                 <small id="shellState"></small>
               </div>
             </section>
-            <section id="liveMemory" aria-label="Live memory view" hidden>
-              <h2>Live Memory</h2>
-              <div class="toolbar">
-                <label>Region <select id="liveRegion"></select></label>
-                <label>Hex address <input id="liveAddress" value="00000000" maxlength="10" size="10" /></label>
-                <label>Bytes <input id="liveLength" type="number" min="1" max="4096" value="64" /></label>
-                <label>Hex width <select id="liveWidth"><option value="1">8 bit</option><option value="2">16 bit</option><option value="4">32 bit</option></select></label>
-                <button id="livePrev">Previous</button>
-                <button id="liveNext">Next</button>
-                <button id="liveRefresh">Read once</button>
-                <button id="liveStart">Auto-refresh</button>
-                <button id="liveStop" disabled>Pause</button>
-              </div>
-              <small id="liveStatus" role="status"></small>
-              <div class="live-layout">
-                <aside>
-                  <h3 id="liveMapTitle">Memory map</h3>
-                  <div id="liveMap"></div>
-                </aside>
-                <div>
-                  <pre id="liveHex" aria-label="Memory bytes"></pre>
-                  <section id="liveRegisters" hidden>
-                    <h3 id="liveRegisterTitle">Registers</h3>
-                    <div id="liveRegisterRows"></div>
-                  </section>
-                </div>
-              </div>
-            </section>
-            <section id="shellOutput" hidden>
-              <h2><b id="shellOutputMode"></b><span id="shellOutputTitle"></span></h2>
-              <pre id="shellResult" role="status"></pre>
-            </section>
             <div class="steps">
               <div>01 · Connection<strong id="boxStep">Offline</strong></div>
               <div>02 · ASIC<strong id="asic">—</strong></div>
@@ -604,34 +522,59 @@
             </section>
           </div>
           <div data-view="dump" hidden>
-            <section id="dumpPanel">
-              <h2>Memory Dump<span id="dumpName">Offline</span></h2>
+            <section id="liveMemory" aria-label="Live memory view">
+              <h2>Memory Dump<span id="liveMode">Live Memory</span></h2>
               <div class="toolbar">
-                <button id="dumpPrev" disabled>Previous</button>
-                <button id="dumpNext" disabled>Next</button>
-                <select id="dumpWidth" aria-label="Data width">
-                  <option value="1">Byte</option>
-                  <option value="2">Halfword</option>
-                  <option value="4">Word</option>
-                </select>
-                <select id="dumpOrder" aria-label="Byte order">
-                  <option value="be">Big Endian</option>
-                  <option value="le">Little Endian</option>
-                </select>
-                <small id="dumpPage"></small>
+                <label>Region <select id="liveRegion"></select></label>
+                <label>Hex address <input id="liveAddress" value="00000000" maxlength="10" size="10" /></label>
+                <label>Bytes <input id="liveLength" type="number" min="1" max="4096" value="64" /></label>
+                <label>Hex width <select id="liveWidth"><option value="1">8 bit</option><option value="2">16 bit</option><option value="4">32 bit</option></select></label>
+                <button id="livePrev">Previous</button>
+                <button id="liveNext">Next</button>
+                <button id="liveRefresh">Read once</button>
+                <button id="liveStart">Auto-refresh</button>
+                <button id="liveStop" disabled>Pause</button>
               </div>
-              <pre id="dumpHex">
-Drop a binary file here or open one from the sidebar.</pre>
+              <small id="liveStatus" role="status"></small>
+              <div class="live-layout">
+                <aside>
+                  <h3 id="liveMapTitle">Memory map</h3>
+                  <div id="liveMap"></div>
+                </aside>
+                <div>
+                  <pre id="liveHex" aria-label="Memory bytes"></pre>
+                  <section id="liveRegisters" hidden>
+                    <h3 id="liveRegisterTitle">Registers</h3>
+                    <div id="liveRegisterRows"></div>
+                  </section>
+                </div>
+              </div>
+            </section>
+          </div>
+          <div data-view="cbus" hidden>
+            <section>
+              <h2>CBUS</h2>
               <div class="toolbar">
-                <input
-                  type="search"
-                  id="dumpPattern"
-                  placeholder="Hex sequence, e.g. 12 AB"
-                  aria-label="Hex sequence"
-                />
-                <button id="dumpFind" disabled>Find next</button>
-                <small id="dumpResult" role="status"></small>
+                <button id="cbusStatus" disabled>Controller status</button>
+                <label>Device <input id="cbusDevice" type="number" min="0" max="7" value="1"></label>
+                <label>Register <input id="cbusRegister" type="number" min="0" max="31" value="0"></label>
+                <label>Count code <input id="cbusCount" type="number" min="0" max="31" value="15"></label>
+                <button id="cbusRead" disabled>Read register</button>
+                <button id="uemRead" disabled>Read UEM version</button>
+                <button id="uemClockRead" disabled>Init CBUS clock + read UEM</button>
               </div>
+              <small id="cbusWidth"></small>
+              <pre id="cbusResult" role="status">Connect a UPP 1120 with the live shell.</pre>
+            </section>
+          </div>
+          <div data-view="cp" hidden>
+            <section>
+              <h2>Coprocessors</h2>
+              <div class="toolbar">
+                <button id="cpIdentify" disabled>Read CP15 identification</button>
+                <button id="cpScan" disabled>Scan CP0–CP15</button>
+              </div>
+              <pre id="cpResult" role="status">Connect a UPP 1120 with the live shell.</pre>
             </section>
           </div>
           <div data-view="timer" hidden>
@@ -646,6 +589,7 @@ Drop a binary file here or open one from the sidebar.</pre>
                   </select>
                 </label>
                 <button id="calibHardware" class="primary" data-icon="play" disabled>Calibrate connected UPP 1120</button>
+                <button id="markerHardware" disabled>Short calib + RAM marker</button>
                 <button id="calibStop" disabled>Stop after sample</button>
               </div>
               <small id="calibHardwareState" role="status"></small>
@@ -661,7 +605,27 @@ Drop a binary file here or open one from the sidebar.</pre>
               </div>
             </section>
             <section id="timerPanel">
-              <h2>2 · Timer Trace<span id="timerSource">Offline</span></h2>
+              <h2>2 · Opcode trace<span>UPP 1120 · Thumb</span></h2>
+              <div class="toolbar">
+                <label>Start (hex) <input id="opStart" size="10" placeholder="00003400" /></label>
+                <label>Runs / delay <input id="opRuns" type="number" min="1" max="100" value="12" /></label>
+                <button id="opGo" class="primary" data-icon="play" disabled>Start</button>
+                <button id="opStop" disabled>Stop</button>
+                <button id="opSave" disabled>Save frames</button>
+                <select id="flowOrder" aria-label="Trace order" disabled>
+                  <option value="address">Address order</option>
+                  <option value="time">Replay timeline</option>
+                </select>
+                <button id="profGo" disabled>RAM self-test</button>
+                <button id="branchGo" disabled>RAM branch test</button>
+                <button id="profStop" disabled hidden>Stop test</button>
+                <button id="profExport" disabled hidden>Save profile</button>
+              </div>
+              <small>Replays from Start and groups adjacent observed resume PCs into blocks, including jump destinations. Gaps are not filled in. RAM and peripheral changes persist between runs.</small>
+              <small>Analyze suggests instructions from register changes between separate replays, without reading target bytes.</small>
+              <p id="opStatus" role="status">Enter an even Thumb start address. Expand registers on the right.</p>
+              <div id="opGrid"><table><thead><tr><th id="opAddressHeading" title="Instruction address inferred from the before-capture PC">Address</th><th hidden>Hex</th><th title="Inferred instruction from the transition starting at this address">Opcode</th><th>Hits</th><th>Registers</th></tr></thead><tbody id="opBody"></tbody></table></div>
+              <details><summary>Offline traces &amp; payloads · <span id="timerSource">Offline</span></summary>
               <div class="toolbar">
                 <label for="timerPayload">Timer Trace build</label>
                 <select
@@ -688,6 +652,7 @@ Drop a binary file here or open one from the sidebar.</pre>
               <p id="timerMessage" role="status">
                 Open a binary RBUF or text register log.
               </p>
+              </details>
             </section>
             <section id="timerViewer" hidden>
               <h2>Register change trace<span id="timerCount"></span></h2>
@@ -724,10 +689,6 @@ Drop a binary file here or open one from the sidebar.</pre>
               </div>
               <p id="info"></p>
               <div id="viewer" hidden>
-                <div data-view="shellTrace" hidden>
-                  <h2>Changes from Previous Snapshot</h2>
-                  <pre id="shellChanges"></pre>
-                </div>
                 <input
                   type="range"
                   min="0"
@@ -779,6 +740,8 @@ Drop a binary file here or open one from the sidebar.</pre>
     <script src="shell.js"></script>
     <script src="shell_inventory.js"></script>
     <script src="assets/payloads.js"></script>
+    <script src="instruction-profile.js"></script>
+    <script src="replay-flow.js"></script>
     <script src="timer.js"></script>
     <script src="library.js"></script>
   </body>

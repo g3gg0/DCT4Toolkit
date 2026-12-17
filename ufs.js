@@ -117,7 +117,8 @@ class Twister {
         new Promise((_, reject) => {
           timer = setTimeout(() => {
             this.stale = true;
-            reject(Error("Timeout"));
+            this.interrupted = true;
+            reject(new DOMException("Timeout", "TimeoutError"));
           }, 3500);
         }),
       ]);
@@ -127,6 +128,8 @@ class Twister {
       }
       return result;
     } catch (e) {
+      if (e.name === "TimeoutError")
+        throw new DOMException(label + " · " + e.message, "TimeoutError");
       throw Error(label + " · " + e.message);
     } finally {
       clearTimeout(timer);
@@ -134,15 +137,18 @@ class Twister {
   }
   async recover() {
     if (!this.stale) return;
-    // Drop any outstanding read before retrying. Keep USBDevice and permission.
-    await this.d.releaseInterface(this.number);
-    await this.open();
-    for (const [dir, ep] of [
-      ["in", 1],
-      ["out", 2],
-    ])
-      await this.d.clearHalt(dir, ep);
-    this.pending.length = 0;
+    // Reclaim only to cancel a transfer that has not settled.
+    if (this.interrupted) {
+      await this.d.releaseInterface(this.number);
+      await this.open();
+      for (const [dir, ep] of [
+        ["in", 1],
+        ["out", 2],
+      ])
+        await this.d.clearHalt(dir, ep);
+      this.interrupted = false;
+    }
+    await this.purge();
     this.stale = false;
   }
   async control(request, value = 0, length = 0, index = 0) {
@@ -182,8 +188,10 @@ class Twister {
     let status = "";
     const deadline = performance.now() + 3000;
     while (this.pending.length < count) {
-      if (performance.now() > deadline)
-        throw Error("No payload after " + label);
+      if (performance.now() > deadline) {
+        this.stale = true;
+        throw new DOMException("No payload after " + label, "TimeoutError");
+      }
       const { data: packet } = await this.transfer(
         "RX after " + label,
         this.d.transferIn(1, 64),

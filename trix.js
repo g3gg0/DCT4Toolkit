@@ -72,7 +72,459 @@ function parseConfig(bytes) {
 }
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+function validateTraceStart(start, repeats) {
+  if (!Number.isInteger(start) || start < 0 || start > 0xfffffffe || (start & 1) ||
+      !Number.isInteger(repeats) || repeats < 1 || repeats > 100)
+    throw Error("Use an even Thumb start address and 1–100 repeats.");
+  for (const [lo,hi] of [[0,0x1000],[0x2000,0x202c],[0x3000,0x3100],
+    [0x3800,0x3a9c],[0x4000,0x5000],[0x4b5a0,0x4b6f4]])
+    if (start >= lo && start < hi) throw Error("Start address overlaps trace RAM or stacks.");
+}
+
+// Static Thumb-1 edges within the selected code. Never infer a unique
+// predecessor at a join. Indirect transfers have no static destination.
+function traceEdges(start, bytes) {
+  const edges = new Map(), rows = [];
+  const word = i => bytes[i] * 256 + bytes[i+1];
+  function edge(pc, row) {
+    pc >>>= 0;
+    if (!edges.has(pc)) edges.set(pc,new Set());
+    edges.get(pc).add(row);
+  }
+  for (let i=0; i<bytes.length; i+=2) {
+    const address = start+i, op = word(i);
+    const row = { address, op, hits: [] };
+    rows.push(row);
+    if ((op & 0xf800) === 0xf000 && i+3 < bytes.length && (word(i+2)&0xf800)===0xf800) {
+      row.low = word(i+2);
+      edge(address+4+((op<<21)>>9)+((row.low&2047)<<1),row);
+      i+=2;
+    } else if ((op&0xf800)===0xe000) {
+      edge(address+4+((op<<21)>>20),row);
+    } else if ((op&0xff00)===0x4700 || (op&0xff00)===0xbd00 ||
+               (op&0xff87)===0x4687 || (op&0xff87)===0x4487 || op>=0xf000 ||
+               (op>=0xde00 && op<0xe000)) {
+      row.indirect = true;
+    } else {
+      edge(address+2,row);
+      if ((op&0xf000)===0xd000) edge(address+4+((op<<24)>>23),row);
+    }
+  }
+  return { rows, edges };
+}
+
 class Loader {
+  async readCbus(device, register, countCode, {initializeClock=false} = {}) {
+    if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
+      throw Error("CBUS read requires the live UPP 1120 shell");
+    const fields = [[device,7],[register,31],[countCode,31]];
+    if (!fields.every(([value,max])=>Number.isInteger(value) && value>=0 && value<=max))
+      throw Error("Invalid CBUS device, register or count code");
+    const entry = 0x30000, paramOffset = 0x100;
+    const image = new Uint8Array(paramOffset+32);
+    const view = new DataView(image.buffer);
+    // Linked big-endian ARMv4T payload from assets/cbus_read.s.
+    const words = [
+      0x477846c0, 0xe92d00f0, 0xe59f40d4, 0xe59f50d4,
+      0xe10f6000, 0xe38600c0, 0xe121f000, 0xe5950014,
+      0xe3500000, 0x0a000008, 0xe59f30bc, 0xe3a0002c,
+      0xe1c300b2, 0xe3a00040, 0xe1c300b0, 0xe3a00008,
+      0xe1c300b2, 0xe3a00024, 0xe1c300b0, 0xe3a01901,
+      0xe3a07001, 0xe1d420b2, 0xe3120b01, 0x1a000002,
+      0xe2511001, 0x1afffffa, 0xea000017, 0xe5950000,
+      0xe1c400b0, 0xe5950004, 0xe1c400b2, 0xe1d400b2,
+      0xe585001c, 0xe1d400b0, 0xe5850018, 0xe3a01c02,
+      0xe2511001, 0x1afffffd, 0xe3a01901, 0xe3a07002,
+      0xe1d420b2, 0xe3120b01, 0x1a000002, 0xe2511001,
+      0x1afffffa, 0xea000004, 0xe1d400b4, 0xe1d410b6,
+      0xe1810800, 0xe585000c, 0xe3a07000, 0xe5857008,
+      0xe5852010, 0xe121f006, 0xe8bd00f0, 0xe3a00001,
+      0xe12fff1e, 0x06010420, 0x00030100, 0x06010034,
+    ];
+    words.forEach((value,i)=>view.setUint32(i*4,value));
+    view.setUint32(paramOffset,countCode);
+    view.setUint32(paramOffset+4,0x100 | (device<<5) | register);
+    view.setUint32(paramOffset+8,0xffffffff);
+    view.setUint32(paramOffset+20,initializeClock?1:0);
+    const write = async (address,bytes) => {
+      for (let offset=0;offset<bytes.length;offset+=256) {
+        const chunk=bytes.subarray(offset,offset+256);
+        const [ack]=await this.#shellRequest(0x32,address+offset,[chunk.length>>8,chunk.length&255,...chunk],1);
+        if (ack!==0x55) throw Error("CBUS scratch write rejected");
+      }
+      const actual=await this.#readTraceBytes(address,bytes.length);
+      if (actual.length!==bytes.length || !actual.every((value,i)=>value===bytes[i]))
+        throw Error("CBUS scratch verification failed");
+    };
+    return this.#withTraceScratch(entry,image.length,write,async()=>{
+      await write(entry,image);
+      const [ack]=await this.#shellRequest(0x31,entry|1,[],1);
+      if (ack!==0x55) throw new DOMException("CBUS payload did not return","TimeoutError");
+      const bytes=await this.readShell(entry+paramOffset+8,24);
+      const output=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+      const status=output.getUint32(0), command=output.getUint32(8);
+      if (status>2) throw Error("CBUS payload returned an invalid status");
+      return {status,command,value:status===0?output.getUint32(4):null,
+        configAfterIssue:status===1?null:output.getUint32(16),
+        commandAfterIssue:status===1?null:output.getUint32(20)};
+    });
+  }
+  async identifyCoprocessor(onResult) {
+    return this.#runCoprocessorProbes([
+      {label:"CP15 Main ID",instruction:0xee100f10},
+      {label:"CP15 Cache Type",instruction:0xee100f30},
+    ],onResult);
+  }
+  async scanCoprocessors(onResult) {
+    const probes = Array.from({length:16},(_,cp)=>({
+      label:"CP"+cp,
+      instruction:0xee100010 | (cp<<8),
+      presenceOnly:true,
+    }));
+    return this.#runCoprocessorProbes(probes,onResult);
+  }
+  async #runCoprocessorProbes(probes,onResult) {
+    if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
+      throw Error("Coprocessor probe requires the live UPP 1120 shell");
+    const entry = 0x30000, resultAddress = 0x30080;
+    // Big-endian ARM words from assets/cp_ident.s.
+    const words = [
+      0x477846c0, // Thumb BX PC; NOP; then ARM.
+      0xe10f3000, 0xe203001f, 0xe3500010, 0x0a000013, 0xe350001b, 0x0a000011,
+      0xe38300c0, 0xe121f000, 0xe59fc050, 0xe3a00024, 0xe5901000, 0xe28f2024,
+      0xe5802000, 0xe3a02001, 0xe3a00000, 0xe7f000f0, 0xe88c0005, 0xe3a00024,
+      0xe5801000, 0xe121f003, 0xe3a00001, 0xe12fff1e, 0xe3a02002, 0xe1b0f00e,
+      0xe59fc010, 0xe3a00000, 0xe3a02003, 0xe88c0005, 0xe3a00001, 0xe12fff1e, resultAddress
+    ];
+    const image = new Uint8Array(0x88);
+    const view = new DataView(image.buffer);
+    words.forEach((word,index) => view.setUint32(index*4,word));
+    const vector = await this.readShell(0x24,4);
+    const write = async (address,bytes) => {
+      const [ack] = await this.#shellRequest(0x32,address,[0,bytes.length,...bytes],1);
+      if (ack !== 0x55) throw Error("CP15 scratch write rejected");
+      const readback = await this.readShell(address,bytes.length);
+      if (readback.length !== bytes.length || !readback.every((byte,i)=>byte===bytes[i]))
+        throw Error("CP15 scratch verification failed");
+    };
+    await this.#withTraceScratch(entry,image.length,write,async () => {
+      for (const {label,instruction,presenceOnly} of [
+        {label:"Exception self-test",instruction:0xe7f000f0},
+        ...probes,
+      ]) {
+        view.setUint32(0x40,instruction);
+        // For presence tests only store the completion/exception status.
+        view.setUint32(0x44,presenceOnly?0xe58c2004:0xe88c0005);
+        await write(entry,image);
+        const [ack] = await this.#shellRequest(0x31,entry|1,[],1);
+        if (ack !== 0x55) throw new DOMException("CP15 probe did not return; restart phone","TimeoutError");
+        const returnedVector = await this.readShell(0x24,4);
+        if (returnedVector.length !== 4 || !returnedVector.every((byte,i)=>byte===vector[i]))
+          throw new DOMException("UNDEF vector did not restore; restart phone","TimeoutError");
+        const bytes = await this.readShell(resultAddress,8);
+        const result = new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+        const value = result.getUint32(0), status = result.getUint32(4);
+        if (status===3) throw Error("Shell is not in a supported privileged ARM mode");
+        if ((status!==1 && status!==2) || (instruction===0xe7f000f0 && status!==2))
+          throw Error("CP15 exception self-test failed");
+        onResult({label,value:presenceOnly?null:value,trapped:status===2});
+      }
+    });
+  }
+  async #readTraceBytes(address, length) {
+    const bytes = new Uint8Array(length);
+    for (let offset = 0; offset < length; offset += 256)
+      bytes.set(await this.readShell(address + offset, Math.min(256, length - offset)), offset);
+    return bytes;
+  }
+  async #withTraceScratch(address, length, write, fn) {
+    const saved = await this.#readTraceBytes(address, length);
+    let failure;
+    try {
+      return await fn();
+    } catch (e) {
+      failure = e;
+      throw e;
+    } finally {
+      if (failure?.name !== "TimeoutError") {
+        try {
+          await write(address, saved);
+        } catch (e) {
+          if (!failure) throw e;
+          this.report("Scratch RAM restore failed · " + e.message, "ERROR");
+          if (e.name === "TimeoutError")
+            throw new DOMException(failure.message + " · Scratch RAM restore: " + e.message,
+              "TimeoutError");
+        }
+      }
+    }
+  }
+  async #prepareTrace(profile, start, short, installMarker = false) {
+    if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
+      throw Error("Wrong shell");
+    this.report("Trace setup · checking payload");
+    const image = Uint8Array.from(atob(profile.data), (c) => c.charCodeAt(0));
+    const hash = Array.from(
+      new Uint8Array(await crypto.subtle.digest("SHA-256", image)),
+      (x) => x.toString(16).padStart(2, "0"),
+    ).join("");
+    if (
+      hash !==
+      "c21097aef6ad175864ad7196b0aa16ee35689e0d2467e1e5b954e8333b606bd7"
+    )
+      throw Error("Unsupported marker build");
+    const v = new DataView(image.buffer);
+    v.setUint32(0xec0, start + 1);
+    v.setUint16(0x620, 0x2400); // one attempt, no delta filtering
+    const marker = new Uint8Array(386);
+    for (let i = 0; i < 192; i++) {
+      marker[2 * i] = 0x20 + (i % 7);
+      marker[2 * i + 1] = i + 1;
+    }
+    marker.set([0xe7, 0xfe], 384);
+    const write = async (a, b) => {
+      for (let i = 0; i < b.length; i += 256) {
+        const part = b.slice(i, i + 256);
+        if (
+          (
+            await this.#shellRequest(
+              0x32,
+              a + i,
+              [part.length >> 8, part.length & 255, ...part],
+              1,
+            )
+          )[0] !== 85
+        )
+          throw Error("write");
+      }
+      const check = await this.#readTraceBytes(a, b.length);
+      if (
+        !b.every((x, i) => (a === 0x2000 && i >= 8 && i < 16) || check[i] === x)
+      )
+        throw Error("Trace RAM verification failed at 0x" + fmt(a));
+    };
+
+    // Pinned ASIC2 BE build: timing_step and timing_calib compare +1.
+    if (short) {
+      v.setUint16(0x2ea, 0x3401);
+      v.setUint16(0x35a, 0x3201);
+    }
+    // SAVED is state+4, not state+8. IRQ diagnostics own config[2:4].
+    v.setUint16(0x328, 0x3004);
+    v.setUint16(0x618, 0x6911); // delay from config[4], replaced by delta on return
+    if (installMarker) await write(0x3400, marker);
+    this.report("Trace setup · uploading and checking RAM image in 256-byte blocks");
+    await write(0x4000, image);
+    await write(0x4b5a8, new Uint8Array(4));
+    const call = async (cmd, d = 0) => {
+      const b = new Uint8Array(20);
+      b[3] = cmd;
+      new DataView(b.buffer).setUint32(16, d);
+      await write(0x2000, b);
+      if ((await this.#shellRequest(0x31, 0x4499, [], 1))[0] !== 85)
+        throw Error("execute");
+      return words(0x2000, 5);
+    };
+    const words = async (a, n) => {
+      const b = await this.#readTraceBytes(a, n * 4);
+      return Array.from({ length: n }, (_, i) =>
+        new DataView(b.buffer, b.byteOffset).getUint32(i * 4),
+      );
+    };
+
+    this.report("Trace setup · initializing interrupt handler");
+    if ((await call(1))[1] !== 1) throw Error("Trace initialization failed");
+    this.report("Trace setup · calibrating");
+    const ref = await call(2);
+    return { ref, call, words, write };
+  }
+  static ramProbes() {
+    // All snippets run from private RAM; the terminal branch preserves flags
+    // and registers until IRQ. No arbitrary bytes or entry points from the UI.
+    return [
+      ["NOP",0x46c0], ["ADD",0x1840], ["SUB",0x1a40], ["MUL",0x4348],
+      ["AND",0x4008], ["ORR",0x4308], ["EOR",0x4048], ["CMP",0x4288],
+      ["LDR immediate",0x6850], ["LDR indexed",0x58d0],
+      ["STR immediate",0x6050], ["STR indexed",0x50d0],
+      ["PUSH",0x46a5,0xb403], ["POP",0x46a5,0xbc03],
+      ["BL",0xf000,0xf800],
+      ["BX PC",0x4778,0x46c0,0xeaff,0xfffe]
+    ];
+  }
+  static probeForHex(hex) {
+    for (const [name,...ops] of Loader.ramProbes()) {
+      const instruction = name==="BX PC" ? ops.slice(0,1) :
+        name==="PUSH" || name==="POP" ? ops.slice(1) : ops;
+      if (instruction.map(x=>x.toString(16).padStart(4,"0")).join(" ")===hex.toLowerCase())
+        return name;
+    }
+    return null;
+  }
+  static ramBranchProbes = [0xd000, 0xdc00, 0xe000];
+  async profileRamBranches(profile, stopped, sample, only = null) {
+    const probes = Loader.ramBranchProbes.filter(op => only === null || op === only);
+    if (!probes.length) throw Error("Unsupported RAM branch probe");
+    const {call,words,write,ref}=await this.#prepareTrace(profile,0x3400,true);
+    const loops=ref[1]-25*(ref[4]-2);
+    if(ref[0]!==2 || ![2,3].includes(ref[4]) || Math.abs(loops-29)>4)
+      throw Error("Unexpected calibration: "+ref);
+    await this.#withTraceScratch(0x3400,18,write,async()=>{
+      for(const op of probes){
+        // BX PC; padding; ARM MSR CPSR_f,R5; BX R6; Thumb branch;
+        // two separate self-loops at fall-through and taken target.
+        await write(0x3400,Uint8Array.of(0x47,0x78,0x46,0xc0,0xe1,0x28,0xf0,0x05,
+          0xe1,0x2f,0xff,0x16,op>>>8,op&255,0xe7,0xfe,0xe7,0xfe));
+        for(let flags=0;flags<16;flags++){
+          if(stopped())return;
+          await write(0x4ed8,Uint8Array.of(flags<<4,0,0,0,0,0,0x34,0x0d));
+          const c=await call(3,loops-18);
+          if(c[0]!==3||![2,4].includes(c[1]))throw Error("Invalid IRQ response: "+c);
+          const r=await words(0x4b6b0,17),pc=(r[15]-4)>>>0;
+          sample({op,flags,r,pc,valid:(r[16]>>>28)===flags && !!(r[16]&32) && [0x340e,0x3410].includes(pc)});
+        }
+      }
+    });
+  }
+  async profileInstructions(profile, stopped, sample, only=null) {
+    const probes=Loader.ramProbes().filter(([name])=>only===null || name==="NOP" || name===only);
+    if(only!==null && !probes.some(([name])=>name===only))throw Error("Unsupported RAM probe");
+    const vectors = [[5,3,4],[0x80000000,1,8],[7,7,12],[0x12345678,0xf00000ff,0]];
+    const {call,words,write,ref} = await this.#prepareTrace(profile,0x3400,true);
+    const loops = ref[1]-25*(ref[4]-2);
+    if(ref[0]!==2 || ![2,3].includes(ref[4]) || Math.abs(loops-29)>4)
+      throw Error("Unexpected calibration: "+ref);
+    const pack = data => {
+      const bytes=new Uint8Array(data.length*4);
+      data.forEach((v,i)=>new DataView(bytes.buffer).setUint32(i*4,v));
+      return bytes;
+    };
+    const run=async()=>{
+    for(const [index,[a,b,offset]] of vectors.entries()){
+      const inputs=[a,b,0x3500,offset,0x3520,0x1555,0x2666];
+      const memory=Array.from({length:10},(_,i)=>(0xa5010000+index*256+i)>>>0);
+      if(stopped())return;
+      await write(0x4ec4,pack(inputs));
+      for(const [name,...ops] of probes){
+        if(stopped())return;
+        const arm=name==="BX PC";
+        const expected=arm?0x3404:0x3400+2*ops.length;
+        const code=Uint8Array.from([...ops,0xe7fe].flatMap(x=>[x>>>8,x&255]));
+        await write(0x3400,code);
+        await write(0x3500,pack(memory));
+        if(stopped())return;
+        const c=await call(3,loops-14);
+        if(c[0]!==3||![2,4].includes(c[1]))throw Error("Invalid IRQ response: "+c);
+        const r=await words(0x4b6b0,17), after=await words(0x3500,10);
+        const pc=(r[15]-4)>>>0;
+        sample({name,index,ops,ref,inputs,memory,after,r,c,pc,
+          valid:pc===expected && !!(r[16]&32)!==arm});
+      }
+    }
+    };
+    if(only===null)await run();
+    else await this.#withTraceScratch(0x3400,0x128,write,run);
+  }
+  async profileLoggedOpcode(profile, hex, stopped, sample, completed = new Set()) {
+    if (!/^[\da-f]{4}(?: [\da-f]{4})?$/i.test(hex))
+      throw Error("Expected one Thumb halfword or a paired BL");
+    const ops = hex.split(" ").map(word => parseInt(word, 16));
+    if (ops.length === 2 && ((ops[0]&0xf800)!==0xf000 || (ops[1]&0xf800)!==0xf800))
+      throw Error("Expected a paired Thumb BL");
+    const entry=0x3400, data=0x3500, size=0x280, fallthrough=0x3402+ops.length*2;
+    const {call,words,write,ref}=await this.#prepareTrace(profile,entry,true);
+    const loops=ref[1]-25*(ref[4]-2);
+    if(ref[0]!==2 || ![2,3].includes(ref[4]) || Math.abs(loops-29)>4)
+      throw Error("Unexpected calibration: "+ref);
+    const pack=values=>{
+      const bytes=new Uint8Array(values.length*4), view=new DataView(bytes.buffer);
+      values.forEach((value,i)=>view.setUint32(i*4,value));
+      return bytes;
+    };
+    const capture=async (snippet,inputs,memory)=>{
+      const code=new DataView(new ArrayBuffer(16));
+      code.setUint16(0,0x4f02); // Load the R7 test input from the literal at 0x340c.
+      snippet.forEach((op,i)=>code.setUint16(2+i*2,op));
+      code.setUint16(fallthrough-entry,0xe7fe);
+      code.setUint32(12,inputs[7]);
+      await write(entry,new Uint8Array(code.buffer));
+      await write(data,pack(memory));
+      const c=await call(3,loops-14);
+      if(c[0]!==3 || ![2,3,4].includes(c[1]))throw Error("Invalid IRQ response: "+c);
+      if(c[1]===3)return {returned:true,r:null,pc:null,atFallthrough:false,after:await words(data,size/4)};
+      const r=await words(0x4b6b0,17), pc=(r[15]-4)>>>0;
+      return {returned:false,r,pc,atFallthrough:pc===fallthrough && !!(r[16]&32),
+        after:await words(data,size/4)};
+    };
+    await this.#withTraceScratch(entry,data+size-entry,write,async()=>{
+      for(let changed=-1;changed<8;changed++){
+        if(stopped())return;
+        if(completed.has(changed))continue;
+        const inputs=Array.from({length:8},(_,i)=>data+i*0x40+(i===changed?4:0));
+        const memory=Array.from({length:size/4},(_,i)=>0xa5010000+i);
+        await write(0x4ec4,pack(inputs.slice(0,7)));
+        this.report("Opcode " + hex + " · " + (changed < 0 ? "baseline" : "R" + changed) + " · NOP control");
+        const control=await capture(ops.map(()=>0x46c0),inputs,memory);
+        if(stopped())return;
+        this.report("Opcode " + hex + " · " + (changed < 0 ? "baseline" : "R" + changed) + " · executing opcode");
+        const measured=await capture(ops,inputs,memory);
+        sample({changed,inputs,memory,data,fallthrough,control,measured});
+        completed.add(changed);
+      }
+    });
+  }
+  async traceFrom(profile, start, repeats, { stopped, onSample }) {
+    validateTraceStart(start, repeats);
+    if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
+      throw Error("Trace requires the UPP 1120 shell");
+    // Start near entry, then try the longer window unless the caller stops.
+    for (const short of [true, false]) {
+      if (stopped()) return;
+      const { ref, call, words } = await this.#prepareTrace(profile, start, short);
+      const delta = short ? 2 : 788;
+      const loops = ref[1] - 25 * (ref[4] - delta);
+      if (ref[0] !== 2 || ![delta, delta + 1].includes(ref[4]) ||
+          Math.abs(loops - (short ? 29 : 19518)) > 4)
+        throw Error("Unexpected calibration: " + ref);
+      for (let delay = loops; delay > 0; delay--) {
+        for (let i = 0; i < repeats; i++) {
+          if (stopped()) return;
+          const c = await call(3, delay);
+          if (c[0] !== 3 || ![2, 3, 4].includes(c[1]))
+            throw Error("Capture failed: " + c);
+          const r = await words(0x4b6b0, 17);
+          // LR_irq names the resume instruction plus four, not the opcode.
+          const pc = (r[15] - 4) >>> 0;
+          if (onSample({ ref, delay, c, r, pc, delta }) === false) return;
+        }
+      }
+    }
+  }
+  async markerTest(profile, runs, onSample) {
+    const { ref, call, words } = await this.#prepareTrace(profile, 0x3400, true, true);
+    if (ref[0] !== 2 || ![2, 3].includes(ref[4]))
+      throw Error("Unexpected short calibration: " + ref);
+    // Measured on 1120: one extra tick costs ~24.8 loops.
+    const delay = ref[1] - 25 * (ref[4] - 2) - 6;
+    if (delay < 20 || delay > 26)
+      throw Error("Unexpected calibrated delay: " + delay);
+    for (let i = 0; i < runs; i++) {
+      const c = await call(3, delay);
+      if (c[0] !== 3 || ![2, 4].includes(c[1]))
+        throw Error("Capture failed: " + c);
+      const r = await words(0x4b6b0, 17);
+      const k = (r[15] - 4 - 0x3400) / 2;
+      const ok =
+        Number.isInteger(k) &&
+        k >= 0 &&
+        k <= 192 &&
+        !!(r[16] & 32) &&
+        r[7] === 0x3401 &&
+        r
+          .slice(0, 7)
+          .every((x, j) => x === (k <= j ? 0 : k - ((k - 1 - j) % 7)));
+      if (onSample({ ref, delay, c, r, k, ok }) === false) break;
+    }
+  }
   constructor(io, report) {
     this.io = io;
     this.report = report;
@@ -160,8 +612,9 @@ class Loader {
       if (Boolean(this.bus & 64) === high) return;
       await pause(50);
     } while (performance.now() < deadline);
-    throw Error(
+    throw new DOMException(
       "TX waiting for " + Number(high) + " · Bus " + fmt(this.bus, 2),
+      "TimeoutError",
     );
   }
   async boot() {
@@ -443,4 +896,4 @@ function parseTrace(buffer) {
   return { little, delay: word(4), rows };
 }
 if (typeof module !== "undefined")
-  module.exports = { parseFIA, parseConfig, parseTrace, Loader };
+  module.exports = { parseFIA, parseConfig, parseTrace, Loader, traceEdges, validateTraceStart };

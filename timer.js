@@ -19,18 +19,560 @@ const timerTrace = (() => {
     );
   }
   function refreshUpload(){
+    el("branchGo").disabled=busy || !hardwareSession();
+    for(const button of el("opBody").querySelectorAll(".probeOne"))
+      button.disabled=busy;
+    el("profGo").disabled = busy || !hardwareSession();
+    el("opGo").disabled = busy || !hardwareSession();
     el("calibHardware").disabled = busy || !hardwareSession();
+    el("markerHardware").disabled = busy || !hardwareSession();
   }
   function hardwareSession() {
     return device?.opened && loader?.io === io &&
       loader?.asic === 0x1120 && loader.liveShell === "u_shell_v5.fia" ? loader : null;
   }
+  const timeline=replayFlow.attach(el("flowOrder"),el("opGrid"));
+  function resetListing(observed=false) {
+    if(!observed)timeline.reset();
+    el("opBody").replaceChildren();
+    const headings=el("opAddressHeading").parentElement.cells;
+    headings[1].hidden=observed;
+    headings[2].textContent=observed?"Opcode":"Instruction";
+    headings[2].title=observed?"Inferred instruction from the transition starting at this address":"";
+    headings[0].title=observed?"Instruction address inferred from the before-capture PC":"";
+    set("opAddressHeading","Address");
+    el("opGrid").scrollTop=0;
+  }
+  function registerDetails(row,render) {
+    const details=document.createElement("details");
+    const summary=document.createElement("summary");
+    summary.textContent="Registers";
+    const pre=document.createElement("pre");
+    details.append(summary,pre);
+    row.insertCell().append(details);
+    const refresh=()=>{
+      if(details.open)pre.replaceChildren(render());
+    };
+    details.ontoggle=refresh;
+    return {details,refresh};
+  }
+  function listingRow(address,hex,initial,describe) {
+    const tr=el("opBody").insertRow();
+    for(const text of [fmt(address),hex,"unk",initial]) tr.insertCell().textContent=text;
+    const probe=Loader.probeForHex(hex);
+    const branch=Loader.ramBranchProbes.find(op=>fmt(op,4)===hex);
+    const supported=probe!==null || branch!==undefined;
+    const play=document.createElement("button");
+    play.className="probeOne";
+    play.textContent="▶";
+    play.title=supported?"Profile in test RAM":"Analyze logged opcode in test RAM";
+    play.setAttribute("aria-label","Profile "+fmt(address)+" · "+hex);
+    play.disabled=busy;
+    tr.cells[0].append(play);
+    let evidence=null;
+    const failures=[];
+    const {details,refresh}=registerDetails(tr,()=>{
+      const block=document.createDocumentFragment();
+      if(evidence)block.append("RAM replay · "+hex+"\n",
+        !supported?loggedOpcodeDetails(evidence):
+          branch===undefined?probeDetails(evidence,probe):branchDetails(evidence),"Original frames\n");
+      block.append(describe());
+      if(failures.length)block.append("\nRecovery history\n"+failures.join("\n"));
+      return block;
+    });
+    if(supported)
+      play.title="Profile "+hex+" in test RAM · "+(branch===undefined?"four input vectors":"16 NZCV combinations");
+    play.onclick=()=>{
+        if(busy)return;
+        details.open=true;
+        refresh();
+        const current=hardwareSession();
+        if(!current){
+          set("opStatus","Log analysis only · connect the UPP 1120 shell to replay");
+          return;
+        }
+        const stop=el("profStop"), frames=[], completed=new Set();
+        failures.length=0;
+        evidence=null;
+        let stopped=false;
+        const status=msg=>set("opStatus",fmt(address)+" · "+hex+" · RAM replay · "+msg);
+        stop.hidden=stop.disabled=false;
+        stop.onclick=()=>{stopped=true;stop.disabled=true;status("Stopping after current call…")};
+        return phoneAction("Profile "+hex,async(current,attempt)=>{
+          if(stopped)return;
+          let result=null;
+          const attemptFrames=[];
+          const cancelled=()=>stopped || hardwareSession()!==current;
+          status("Attempt "+(attempt+1)+"/6 · calibrating…");
+          play.textContent="…";
+          details.open=true;
+          try{
+            if(!supported){
+              await current.profileLoggedOpcode(payloads["asic2-be"],hex,cancelled,f=>{
+                frames.push({...f,attempt:attempt+1});
+                evidence=frames;
+                status(frames.length+"/9 input pairs");
+                refresh();
+              },completed);
+              status((stopped?"Stopped":"Complete")+" · "+frames.length+"/9 input pairs · see Registers");
+            } else if(branch!==undefined){
+              let valid=0;
+              await current.profileRamBranches(payloads["asic2-be"],cancelled,f=>{
+                frames.push({...f,attempt:attempt+1});
+                attemptFrames.push(f);
+                evidence=frames;
+                if(f.valid)valid++;
+                tr.cells[2].textContent=instructionProfile.branchLabel(attemptFrames,address+4);
+                tr.cells[2].title="RAM · measured NZCV and successor PC in test RAM";
+                status(valid+"/"+frames.length+" valid · "+tr.cells[2].textContent);
+                refresh();
+              },branch);
+              status((stopped?"Stopped":"Complete")+" · "+valid+"/16 valid · "+tr.cells[2].textContent);
+            } else {
+              await current.profileInstructions(payloads["asic2-be"],cancelled,f=>{
+                frames.push({...f,attempt:attempt+1});
+                attemptFrames.push(f);
+                if(f.name!==probe)return;
+                evidence=frames;
+                result=instructionProfile.analyze(attemptFrames).find(p=>p.name===probe);
+                tr.cells[2].textContent=instructionProfile.label(result);
+                tr.cells[2].title="RAM · "+result.status+" · "+result.candidates.join(" / ");
+                status(result.valid+"/"+result.total+" valid · "+tr.cells[2].textContent);
+                refresh();
+              },probe);
+              status((stopped?"Stopped":"Complete")+" · "+(result?result.valid+"/4 valid · "+result.status:"no new frames"));
+            }
+          }catch(e){
+            failures.push("Attempt "+(attempt+1)+" failed · "+e.message);
+            status(failures[failures.length-1]);
+            refresh();
+            throw e;
+          }
+        },{retryLimit:5,stopped:()=>stopped,onRecovery:status}).finally(()=>{
+          stop.disabled=stop.hidden=true;stop.onclick=null;play.textContent="▶";
+          refresh();
+        });
+    };
+    const update=(label,hits,title)=>{
+      tr.cells[2].textContent=label;
+      tr.cells[2].title=title;
+      tr.cells[3].textContent=hits;
+      tr.classList.toggle("sampled",!!hits && hits!=="\u2014");
+      refresh();
+    };
+    return update;
+  }
+  function loggedOpcodeDetails(frames) {
+    const block=document.createDocumentFragment();
+    const changedRegisters=new Set(), capturedPCs=new Set();
+    let ramChanged=false;
+    const passes=document.createDocumentFragment();
+    for(const {changed,inputs,memory,data,fallthrough,control,measured,attempt} of frames){
+      const observed=measured.r && control.atFallthrough &&
+        inputs.every((value,i)=>value===control.r[i]);
+      const writes=measured.after.flatMap((value,i)=>value===memory[i]?[]:
+        ["0x"+fmt(data+4*i)+": "+fmt(memory[i])+" → "+fmt(value)]);
+      if(measured.pc!==null)capturedPCs.add("0x"+fmt(measured.pc));
+      if(writes.length)ramChanged=true;
+      if(observed && measured.atFallthrough)
+        measured.r.forEach((value,i)=>{
+          if(i!==15 && value!==control.r[i])changedRegisters.add(names[i]);
+        });
+      passes.append("Attempt "+attempt+" · ",changed<0?"Baseline inputs":"Varied R"+changed,"\nInput: ",registers(inputs),"\n",
+        measured.returned?"Returned before capture":measured.atFallthrough?"Captured at fall-through":
+          "Captured elsewhere; immediate jump target and effects not established",
+        " (test fall-through 0x"+fmt(fallthrough)+")\n");
+      if(measured.r)passes.append(registers([...measured.r.slice(0,15),measured.pc,measured.r[16]],
+        observed?[...control.r.slice(0,15),control.pc,control.r[16]]:null),"\n");
+      if(!observed)passes.append("No usable register comparison\n");
+      passes.append(writes.length?"Test RAM changed: "+writes.join(", "):
+        "No net change in test RAM (reads and same-value writes are not ruled out)","\n\n");
+    }
+    block.append("Observed · changed registers/flags at fall-through: ",
+      [...changedRegisters].join(", ")||"none confirmed",
+      " · sampled PC: ",[...capturedPCs].join(", ")||"not captured",
+      " · test RAM: ",ramChanged?"changed":"no net change","\n\n",passes);
+    return block;
+  }
+  function branchDetails(frames) {
+    return frames.map(x=>"NZCV="+x.flags.toString(2).padStart(4,"0")+" → "+fmt(x.pc)+" · "+
+      (!x.valid?"rejected":x.pc===0x3410?"taken":"fall-through")).join("\n")+"\n";
+  }
+  function registers(values,previous,highlightPC=true) {
+    const block=document.createDocumentFragment();
+    values.forEach((v,i)=>{
+      if(i)block.append(i%4===0?"\n":"  ");
+      const field=document.createElement("span");
+      field.textContent=names[i]+"="+fmt(v);
+      if(previous && previous[i]!==v && (highlightPC || i!==15)){
+        field.className="regChanged";
+        field.title=names[i]+": "+fmt(previous[i])+" → "+fmt(v);
+      }
+      block.append(field);
+    });
+    return block;
+  }
+  function probeDetails(frames,name) {
+    const block=document.createDocumentFragment();
+    const stack=name==="PUSH" || name==="POP";
+    for(const x of frames.filter(x=>x.name===name)){
+      const base=frames.find(y=>y.name==="NOP" && y.index===x.index && y.attempt===x.attempt && y.valid);
+      const before=x.valid && base ? [...base.r.slice(0,15),stack?0x3402:0x3400,base.r[16]] : null;
+      if(before && stack)before[13]=x.inputs[4];
+      block.append("Pass "+(x.index+1)+" | delta "+x.c[4]+(x.valid?"":" | rejected"),
+        before?" | vs input + NOP control":" | no reference",
+        "\nInput: ",registers(x.inputs),"\n",
+        registers([...x.r.slice(0,15),x.pc,x.r[16]],before),
+        "\nRAM 3500: "+x.memory.map((v,i)=>fmt(v)+(v===x.after[i]?"":" -> "+fmt(x.after[i]))).join(" "),"\n\n");
+    }
+    return block;
+  }
+  function profileListing(frames,rows,f) {
+    const p=instructionProfile.analyze(frames).find(x=>x.name===f.name);
+    if(!rows.has(f.name)){
+      // Stack snippets set SP first; BX switches to the ARM wait loop.
+      const stack=f.ops[0]===0x46a5;
+      const ops=stack?f.ops.slice(1):f.ops[0]===0x4778?[f.ops[0]]:f.ops;
+      rows.set(f.name,listingRow(stack?0x3402:0x3400,ops.map(x=>fmt(x,4)).join(" "),"\u2014",
+        ()=>probeDetails(frames,f.name)));
+    }
+    rows.get(f.name)(instructionProfile.label(p),p.valid+"/"+p.total,p.status+" | "+p.candidates.join(" / "));
+  }
+  el("branchGo").onclick=()=>{
+    const current=hardwareSession();
+    if(busy||!current)return;
+    return phoneAction("RAM branch test",async()=>{
+      const groups=new Map(), stop=el("profStop");
+      resetListing();
+      el("profExport").hidden=true;
+      let stopped=false,count=0,valid=0;
+      stop.disabled=stop.hidden=false;
+      stop.onclick=()=>{stopped=true;stop.disabled=true};
+      set("opStatus","Calibrating RAM branch test…");
+      try{
+        await current.profileRamBranches(payloads["asic2-be"],()=>stopped || hardwareSession()!==current,f=>{
+          if(!groups.has(f.op)){
+            const frames=[];
+            const update=listingRow(0x340c,fmt(f.op,4),"—",()=>branchDetails(frames));
+            groups.set(f.op,{frames,update});
+          }
+          const {frames,update}=groups.get(f.op);
+          frames.push(f);count++;if(f.valid)valid++;
+          update(instructionProfile.branchLabel(frames),frames.filter(x=>x.valid).length+"/"+frames.length,"Measured NZCV truth table");
+          set("opStatus","RAM branch test · "+count+"/48");
+        });
+        set("opStatus",(stopped?"Stopped":"Complete")+" · "+valid+"/"+count+" valid · expand Registers for NZCV and successor PC");
+      }finally{stop.hidden=stop.disabled=true;stop.onclick=null}
+    });
+  };
+  el("profGo").onclick = () => {
+    const current=hardwareSession();
+    if(busy||!current)return;
+    return phoneAction("RAM instruction profiling", async()=>{
+      const frames=[],stop=el("profStop"),save=el("profExport");
+      let stopped=false;
+      stop.disabled=false;
+      stop.onclick=()=>{stopped=true;stop.disabled=true;set("opStatus","Stopping…")};
+      save.disabled=true;
+      save.onclick=()=>download("ram-profile.json",JSON.stringify({frames,results:instructionProfile.analyze(frames)}),"application/json");
+      resetListing();
+      const rows=new Map();
+      stop.hidden=save.hidden=false;
+      set("opStatus","Calibrating…");
+      try {
+        await current.profileInstructions(payloads["asic2-be"],()=>stopped||current!==hardwareSession(),f=>{
+          frames.push(f);
+          save.disabled=false;
+          profileListing(frames,rows,f);
+          set("opStatus",(f.index?"2 · Refining":"1 · Measuring effects")+" · "+frames.length+"/64");
+        });
+        set("opStatus",(stopped?"Stopped":"Complete")+" · "+frames.filter(f=>f.valid).length+"/"+frames.length+" valid frames");
+      }catch(e){set("opStatus","Failed · "+e.message);throw e}
+      finally{stop.hidden=stop.disabled=true;stop.onclick=null}
+    });
+  };
+  function insertTraceRow(address, row, ordered) {
+    let lo=0, hi=ordered.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>>1;
+      if(ordered[mid].address<address)lo=mid+1;
+      else hi=mid;
+    }
+    const next=ordered[lo], previous=ordered[lo-1];
+    if(next)(next.heading || next.tr).before(row.tr);
+    else el("opBody").append(row.tr);
+    if(previous?.address!==address-2){
+      const heading=document.createElement("tr");
+      heading.className="traceBlock";
+      const cell=heading.insertCell();
+      cell.colSpan=4;
+      cell.textContent="Block · "+fmt(address);
+      row.tr.before(heading);
+      row.heading=heading;
+    }
+    if(next?.address===address+2 && next.heading){
+      next.heading.remove();
+      next.heading=null;
+    }
+    ordered.splice(lo,0,row);
+  }
+  function traceAnalysis(outgoing) {
+    if(!outgoing.size)return {
+      opcode:"unk",
+      summary:"No comparable captures",
+      text:"Analyze: no comparable successor capture yet."
+    };
+    const byTarget=new Map();
+    for(const hit of outgoing){
+      const pc=hit.values[15];
+      if(!byTarget.has(pc))byTarget.set(pc,[]);
+      byTarget.get(pc).push({before:hit.ref.values,after:hit.values});
+    }
+    const results=[...byTarget].flatMap(([pc,pairs])=>
+      instructionProfile.analyzeTrace(pairs).map(result=>({...result,pc})));
+    const candidates=[...new Set(results.flatMap(result=>result.candidates))];
+    const mnemonics=new Set(candidates.map(candidate=>candidate.split(" ")[0]));
+    const opcode=results.every(result=>result.candidates.length) && mnemonics.size===1
+      ? candidates.length===1?candidates[0]:[...mnemonics][0]
+      : "unk";
+    const summary=candidates.length===1?"Candidate: "+candidates[0]:
+      candidates.length>1?candidates.length+" candidates":"No instruction identified";
+    const text="Analyze · "+outgoing.size+" comparable successor captures\n"+
+      "Candidates for the instruction at this address, not a decoded opcode. Separate replays may span multiple instructions; memory effects are not measured.\n"+
+      results.map(({from,pc,count,changed,candidates})=>{
+        const effects=changed.map(i=>names[i]).join(", ") || "none";
+        const match=candidates.slice(0,8).join(" / ");
+        const missing=pc===((from+2)>>>0) && !changed.length ?
+          "No observable effect; cannot distinguish a no-op from a store or unchanged result." :
+          "No match in the modeled Thumb instructions.";
+        return fmt(from)+" → "+fmt(pc)+" · "+count+" pairs · register/flag changes: "+effects+
+          "\n"+(match?"Candidates: "+match+(candidates.length>8?" / +"+(candidates.length-8)+" more":""):missing);
+      }).join("\n\n");
+    return {opcode,summary,text};
+  }
+  el("opGo").onclick = () => {
+    const current = hardwareSession();
+    if (busy || !current) return;
+    let start;
+    const runs = Number(el("opRuns").value);
+    try {
+      const value=el("opStart").value.trim();
+      if(!/^(?:0x)?[0-9a-f]{1,8}$/i.test(value))throw Error("Enter a hexadecimal start address.");
+      start=parseInt(value,16);
+      validateTraceStart(start,runs);
+    } catch (e) { set("opStatus",e.message); return; }
+    return phoneAction("Opcode trace", async () => {
+      let stopped=false, idle=0, sweep, reason="Sweep finished";
+      const raw=[], ordered=[], stop=el("opStop");
+      const byAddress=new Map(), windows=new Map();
+      const windowKey=(delta,delay)=>delta+":"+delay;
+      const reference=hit=>{
+        const pc=hit.values[15], predecessor=(pc-2)>>>0;
+        const same=windows.get(windowKey(hit.delta,hit.delay))?.states;
+        const earlier=windows.get(windowKey(hit.delta,hit.delay+1))?.states;
+        for(const state of [same?.get(predecessor),earlier?.get(predecessor)])
+          if(state && !state.mixed)return state.first;
+        if(same?.has(predecessor) || earlier?.has(predecessor) || earlier?.size!==1)return null;
+        const [state]=earlier.values();
+        return state.mixed || state.first.values[15]===pc?null:state.first;
+      };
+      const relation=(from,to)=>((from+2)>>>0)===to?"fall-through candidate":"non-sequential PC";
+      const linkHit=(hit,affected)=>{
+        const ref=reference(hit);
+        if(ref===hit.ref)return;
+        if(hit.ref){
+          const before=byAddress.get(hit.ref.values[15]);
+          before.outgoing.delete(hit);
+          affected.add(before);
+        }
+        hit.ref=ref;
+        if(ref){
+          const before=byAddress.get(ref.values[15]);
+          before.outgoing.add(hit);
+          affected.add(before);
+        }
+      };
+      const fields=["opStart","opRuns"];
+      fields.forEach(id=>el(id).disabled=true);
+      stop.disabled=false;
+      stop.onclick=()=>{stopped=true;stop.disabled=true;set("opStatus","Stopping after current call…")};
+      el("opSave").disabled=true;
+      el("opSave").onclick=()=>download("opcode-trace.json",JSON.stringify({start,runs,frames:raw}),"application/json");
+      resetListing(true);
+      timeline.reset(raw);
+      const summary=()=>byAddress.size+" observed PCs · "+raw.length+" attempts";
+      set("opStatus","Calibrating…");
+      try {
+        await current.traceFrom(payloads["asic2-be"],start,runs,{
+          stopped:()=>stopped || hardwareSession()!==current,
+          onSample(frame) {
+            const {r,c,pc,delay,delta}=frame;
+            if(sweep!==delta){sweep=delta;idle=0;}
+            raw.push(frame);
+            el("opSave").disabled=false;
+            idle++;
+            if(c[1]===3) frame.status="returned";
+            else if(!(r[16]&32)) frame.status="not Thumb";
+            else if(c[4]!==delta) frame.status="tick outlier";
+            else if(pc>=0x4000 && pc<0x5000) frame.status="before entry";
+            else if(pc%2) frame.status="unaligned PC";
+            else {
+              frame.status="observed";
+              if(!byAddress.has(pc)){
+                const tr=document.createElement("tr");
+                for(const text of [fmt(pc),"","",""])tr.insertCell().textContent=text;
+                tr.cells[1].hidden=true;
+                tr.classList.add("sampled");
+                const hits=[], outgoing=new Set();
+                const {details,refresh:refreshDetails}=registerDetails(tr,()=>{
+                  const block=document.createDocumentFragment();
+                  for(const hit of outgoing){
+                    const to=hit.values[15];
+                    block.append("After "+fmt(pc)+" → "+fmt(to)+" | delay "+hit.delay+
+                      " ("+relation(pc,to)+"; separate replay)\n",
+                      registers(hit.values,hit.ref.values,false),"\n\n");
+                  }
+                  hits.forEach((hit,i)=>{
+                    block.append("Capture at "+fmt(pc)+" · hit "+(i+1)+" | delay "+hit.delay+
+                      "\n",registers(hit.values),"\n\n");
+                  });
+                  return block;
+                });
+                details.parentElement.classList.add("traceRegisters");
+                const changes=document.createElement("div");
+                changes.className="traceRegisterDelta";
+                details.before(changes);
+                const refresh=()=>{
+                  let hit;
+                  for(const sample of outgoing)if(!hit || sample.index>hit.index)hit=sample;
+                  const previous=hit?.ref.values;
+                  const delta=hit ? hit.values.flatMap((value,i)=>i===15 || value===previous[i]?[]:
+                    [names[i]+": "+fmt(previous[i])+" → "+fmt(value)]) : [];
+                  changes.textContent=delta.join(", ") || (hit?"No register changes":"No comparable capture");
+                  changes.classList.toggle("hasChanges",delta.length>0);
+                  changes.title=hit?fmt(pc)+" → "+fmt(hit.values[15])+
+                    " · "+relation(pc,hit.values[15])+" · delay "+hit.delay:
+                    "No comparable successor capture";
+                  refreshDetails();
+                };
+                const analyze=document.createElement("button");
+                analyze.type="button";
+                analyze.className="probeOne";
+                analyze.textContent="Analyze";
+                analyze.setAttribute("aria-label","Analyze instruction at "+fmt(pc));
+                const opcodeCell=tr.cells[2];
+                const opcodeLabel=document.createElement("span");
+                opcodeLabel.textContent="unk";
+                opcodeLabel.setAttribute("role","status");
+                opcodeCell.append(opcodeLabel);
+                opcodeCell.title="Not analyzed yet";
+                const report=document.createElement("div");
+                report.className="traceAnalysisReport";
+                report.hidden=true;
+                details.querySelector("pre").before(report);
+                const showAnalysis=()=>{
+                  const {opcode,summary,text}=traceAnalysis(outgoing);
+                  opcodeLabel.textContent=opcode;
+                  opcodeCell.title=summary;
+                  report.textContent=text;
+                  report.hidden=false;
+                };
+                analyze.onclick=()=>{
+                  showAnalysis();
+                  details.open=true;
+                  refreshDetails();
+                };
+                tr.cells[0].append(analyze);
+                const row={address:pc,tr,hits,outgoing,refresh:()=>{
+                  if(!report.hidden)showAnalysis();
+                  refresh();
+                },heading:null};
+                byAddress.set(pc,row);
+                insertTraceRow(pc,row,ordered);
+                idle=0;
+              }
+              const row=byAddress.get(pc);
+              const hit={delta,delay,index:raw.length,ref:null,values:[...r.slice(0,15),pc,r[16]]};
+              const key=windowKey(delta,delay);
+              if(!windows.has(key))windows.set(key,{states:new Map(),hits:[]});
+              const window=windows.get(key);
+              const state=window.states.get(pc);
+              const conflict=state && !state.mixed && hit.values.some((value,i)=>value!==state.first.values[i]);
+              if(!state)window.states.set(pc,{first:hit,mixed:false});
+              else if(conflict)state.mixed=true;
+              window.hits.push(hit);
+              row.hits.push(hit);
+              row.tr.cells[3].textContent=row.hits.length;
+              const affected=new Set([row]);
+              if(!state || conflict){
+                for(const neighbor of [window,windows.get(windowKey(delta,delay-1))])
+                  for(const sample of neighbor?.hits || [])linkHit(sample,affected);
+              }else linkHit(hit,affected);
+              for(const updated of affected)updated.refresh();
+            }
+            if(raw.length===1 || raw.length%runs===0)timeline.update();
+            set("opStatus",summary()+" · delay "+delay+" · resume 0x"+fmt(pc)+" · "+frame.status);
+            if(idle>=runs*32){reason="No new address in 32 delay windows";return false}
+            return !stopped;
+          }
+        });
+        set("opStatus",(stopped?"Stopped":reason)+" · "+summary()+" · expand registers for all hits");
+      } catch(e) {
+        set("opStatus","Trace failed · "+e.message+" · "+raw.length+" attempts retained");
+        throw e;
+      } finally {
+        timeline.update();
+        fields.forEach(id=>el(id).disabled=false);
+        stop.disabled=true;stop.onclick=null;
+      }
+    });
+  };
+  el("markerHardware").onclick = () => {
+    const current = hardwareSession();
+    if (busy || !current) return;
+    const runs = Number(el("calibRuns").value) || 1;
+    return phoneAction("RAM marker test", async () => {
+      const stop = el("calibStop"), frames = [];
+      let stopped = false;
+      stop.disabled = false;
+      stop.onclick = () => { stopped = stop.disabled = true; };
+      el("calibMeasurements").hidden = true;
+      set("timerCalibResult", "");
+      set("calibHardwareState", "Verifying RAM marker and calibrating…");
+      try {
+        await current.markerTest(payloads["asic2-be"], runs, sample => {
+          frames.push(sample);
+          const {ref,delay,r,k} = sample;
+          const hist = new Map();
+          for (const f of frames) {
+            const key = "Δ" + f.c[4] + " · " + (f.ok ? f.k + " executed" : "invalid / outside marker");
+            hist.set(key, (hist.get(key) || 0) + 1);
+          }
+          set("calibHardwareState", "Marker " + frames.length + "/" + runs);
+          set("timerCalibResult", [
+            "Reference " + ref[1] + " loops · Δ" + ref[4] + " · delay " + delay,
+            "R0–R7 + Thumb/PC consistent: " + frames.filter(f => f.ok).length + "/" + frames.length,
+            "Target 8 ±2: " + frames.filter(f => f.ok && Math.abs(f.k-8)<=2).length + "/" + frames.length,
+            ...Array.from(hist, ([key,n]) => key + ": " + n),
+            "Last resume PC 0x" + fmt(r[15]-4) + " · CPSR 0x" + fmt(r[16]),
+            "R0–R7 " + r.slice(0,8).map(x => fmt(x)).join(" ")
+          ].join("\n"));
+          return !stopped;
+        });
+        set("calibHardwareState", stopped ? "Stopped" : "Complete");
+      } catch (e) {
+        set("calibHardwareState", "Marker test failed · " + e.message);
+        throw e;
+      } finally {
+        stop.disabled = true;
+        stop.onclick = null;
+      }
+    });
+  };
   el("calibHardware").onclick = () => {
     const current = hardwareSession();
     if (busy || !current) return;
     const runs = Number(el("calibRuns").value);
-    if (!window.confirm(`Run one reference calibration and ${runs} jitter runs on the connected UPP 1120?` + " This writes RAM, replaces interrupt vectors and changes clocks. Restart the phone afterwards."))
-      return;
     return phoneAction("Calibrate Timer Trace on UPP 1120", async () => {
       const profile = payloads["asic2-be"];
       const bytes = Uint8Array.from(atob(profile.data), c => c.charCodeAt(0));

@@ -277,12 +277,8 @@ el("load").onclick = () => {
   const f = selected();
   if (!loader?.matches(f)) return;
   return phoneAction("Transferring " + f.name, async () => {
-    const current = loader;
-    await current.load(f, showLoaderStages);
-    if (loader !== current) throw Error("Loader session changed");
-    mode = current.liveShell ? "Flash · A1 · Shell" : "Flash · " + fmt(f.type, 2);
+    await transferPhoneLoader(loader, f);
     el("search").value = "";
-    log(f.name + " · startup confirmed", "OK");
   });
 };
 
@@ -316,7 +312,6 @@ function showRow() {
       " Endian",
   );
   const previous = trace.rows[i - 1];
-  const changes = [];
   const cells = row.map((v, j) => {
     const cell = document.createElement("div"),
       key = document.createElement("span");
@@ -324,14 +319,9 @@ function showRow() {
     cell.append(key, fmt(v));
     if (previous && previous[j] !== v) {
       cell.className = "changed";
-      changes.push(labels[j].padEnd(12) + fmt(previous[j]) + " → " + fmt(v));
     }
     return cell;
   });
-  set(
-    "shellChanges",
-    previous ? changes.join("\n") || "No changes" : "First snapshot",
-  );
   el("regs").replaceChildren(...cells.slice(0, 17));
   el("hw").replaceChildren(...cells.slice(17));
 }
@@ -378,14 +368,12 @@ window.addEventListener("drop", (e) => {
   const list = Array.from(e.dataTransfer.files);
   if (!list.length) return;
   if (active === "shell" && shell.page === "timer") timerTrace.open(list[0]);
-  else if (active === "shell" && shell.page === "dump") shell.open(list[0]);
-  else if (active === "shell" && shell.page === "trace") openTrace(list[0]);
   else if (active === "memory" && list.every((f) => /\.bin$/i.test(f.name)))
     memoryView.loadFiles(list).catch(error);
   else if (list.every((f) => /\.fia$/i.test(f.name))) {
     if (active !== "shell") tab("phone");
     importFiles(list);
-  } else {
+  } else if (active !== "shell" || shell.page !== "dump") {
     tab("trace");
     openTrace(list[0]);
   }

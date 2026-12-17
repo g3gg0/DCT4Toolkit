@@ -139,8 +139,6 @@ function tab(name) {
   document.querySelectorAll("[data-view]").forEach((n) => {
     const key = n.dataset.view;
     if (key === "phoneOnly") n.hidden = name !== "phone";
-    else if (key === "shellTrace")
-      n.hidden = name !== "shell" || view !== "trace";
     else if (key === "shell") n.hidden = name !== "shell";
     else if (key === "shellPhone")
       n.hidden = name !== "shell" || view !== "phone";
@@ -617,27 +615,76 @@ el("test").onclick = () =>
       throw e;
     }
   });
-function phoneAction(title, fn) {
+async function detectPhone(clearFilter = true) {
+  if (mode !== "UART") await initialize();
+  const next = new Loader(io, log);
+  const id = await next.boot();
+  if (io !== next.io) throw Error("USB connection changed");
+  loader = next;
+  mode = "Flash · ASIC";
+  if (clearFilter) el("search").value = "";
+  log("ASIC " + fmt(id, 4), "OK");
+  return next;
+}
+async function transferPhoneLoader(current, file) {
+  await current.load(file, showLoaderStages);
+  if (loader !== current) throw Error("Loader session changed");
+  mode = current.liveShell ? "Flash · A1 · Shell" : "Flash · " + fmt(file.type, 2);
+  log(file.name + " · startup confirmed", "OK");
+}
+function phoneAction(title, fn, { onRecovery, retryLimit = 0, stopped = () => false } = {}) {
   return run(title, async () => {
-    try {
-      await fn();
-    } catch (e) {
-      if (io) invalidate("Detect phone again");
-      throw e;
+    for (let restarts = 0; ; restarts++) {
+      const previous = loader;
+      const files = previous?.liveShell ? previous.confirmed.slice() : [];
+      try {
+        await fn(previous, restarts);
+        return;
+      } catch (e) {
+        const recover = e.name === "TimeoutError" && files.length === 2 &&
+          io === previous.io && device?.opened && loader === previous;
+        if (io && (!previous || io === previous.io)) invalidate("Detect phone again");
+        if (!recover) throw e;
+        log(title + " interrupted · " + e.message, "ERROR");
+        if (retryLimit && restarts >= retryLimit) {
+          const message = title + " stopped after " + retryLimit +
+            " loader restarts · " + e.message;
+          onRecovery?.(message);
+          throw Error(message, { cause: e });
+        }
+        const message = "Phone stopped responding · reloading A0 and A1" +
+          (retryLimit ? " · restart " + (restarts + 1) + "/" + retryLimit : "");
+        log(message);
+        set("foot", message);
+        onRecovery?.(message);
+        try {
+          const next = await detectPhone(false);
+          if (next.io !== previous.io || next.asic !== previous.asic)
+            throw Error("Connected phone no longer matches UPP " + fmt(previous.asic, 4));
+          for (const file of files) {
+            log("Reloading " + file.name);
+            await transferPhoneLoader(next, file);
+          }
+        } catch (recoveryError) {
+          if (io === previous.io) invalidate("Detect phone again");
+          const message = "Automatic loader recovery failed · " + recoveryError.message +
+            " · Restart the phone and read UPP ID again.";
+          onRecovery?.(message);
+          throw Error(message, { cause: recoveryError });
+        }
+        const retry = retryLimit && !stopped();
+        const ready = retry ? "Shell restored · retrying " + title :
+          "Shell restored · operation stopped, not retried";
+        log(ready, "OK");
+        if (onRecovery) onRecovery(ready);
+        else error(Error(title + " interrupted · " + ready));
+        if (!retry) return;
+      }
     }
   });
 }
 el("boot").onclick = () =>
-  phoneAction("Detect ASIC", async () => {
-    if (mode !== "UART") await initialize();
-    const next = new Loader(io, log);
-    const id = await next.boot();
-    if (io !== next.io) throw Error("USB connection changed");
-    loader = next;
-    mode = "Flash · ASIC";
-    el("search").value = "";
-    log("ASIC " + fmt(id, 4), "OK");
-  });
+  phoneAction("Detect ASIC", () => detectPhone());
 el("query").onchange = refresh;
 el("raw").onclick = () =>
   run("Raw query", async () => {

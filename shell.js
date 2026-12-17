@@ -14,27 +14,21 @@ const shell = (() => {
       page = item.dataset.shell;
       tab("shell");
     };
-  const commands = document.querySelectorAll("#shellCommands [data-command]");
   let owner = null;
-  let readAddress = 0, readLength = 64;
   let following = false;
-  let showLive = false;
   let previousRead = null;
   const profile = () => asicProfiles.get(loader?.asic);
   const regions = () => profile()?.regions ?? [];
   const regionAt = (start) => regions().find(r => start >= r.base && start < r.base + r.length);
   const byId = (id) => regions().find(r => r.id === id);
-  const readControls = new Set(["address", "length", "read", "live"]);
-  const liveCommand = (key) => readControls.has(key) || byId(key)?.kind === "MMIO";
   function inLiveShell() {
     return device?.opened && loader?.io === io && !!loader?.liveShell;
   }
-  function output(label, result) {
-    set("shellOutputMode", "Live · UPP " + fmt(loader.asic, 4));
-    set("shellOutputTitle", label);
-    set("shellResult", result);
-    el("shellOutput").hidden = false;
-    el("shellOutput").scrollIntoView?.({ block: "nearest" });
+  function address(key) {
+    const text = el(key).value.trim();
+    if (!/^(?:0x)?[0-9a-f]{1,8}$/i.test(text))
+      throw Error("Invalid hex address");
+    return parseInt(text, 16);
   }
   function readRange(start, length) {
     const stop = start + length;
@@ -144,10 +138,10 @@ const shell = (() => {
             const bytes = await current.readShell(start, length, halfwords);
             if (loader !== current) throw Error("Loader session changed");
             drawLive(start, bytes);
-            if (following && active === "shell" && page === "phone")
+            if (following && active === "shell" && page === "dump")
               await pause(750);
             else break;
-          } while (following && active === "shell" && page === "phone");
+          } while (following && active === "shell" && page === "dump");
         } finally {
           following = false;
         }
@@ -214,71 +208,19 @@ const shell = (() => {
         set("liveStatus", e.message);
       }
     };
-  function liveRead(key, label) {
-    try {
-      if (key === "live") {
-        showLive = true;
-        el("liveMemory").hidden = false;
-        el("shellOutput").hidden = true;
-        el("liveAddress").focus();
-        return;
-      }
-      if (key === "address") {
-        const value = window.prompt("Read address (hex)", "0x" + fmt(readAddress));
-        if (value === null) return;
-        if (!/^(?:0x)?[0-9a-f]{1,8}$/i.test(value.trim())) throw Error("Invalid hex address");
-        readAddress = parseInt(value, 16);
-        return output(label, "Address 0x" + fmt(readAddress));
-      }
-      if (key === "length") {
-        const value = window.prompt("Read bytes (1–4096)", String(readLength));
-        if (value === null) return;
-        if (!/^(?:0x[0-9a-f]+|\d+)$/i.test(value.trim()) ||
-            Number(value) < 1 || Number(value) > 4096)
-          throw Error("Read length must be 1–4096 bytes");
-        readLength = Number(value);
-        return output(label, readLength + " bytes");
-      }
-      const region = byId(key);
-      const start = key === "read" ? readAddress : region.base;
-      const length = key === "read" ? readLength : region.length;
-      const halfwords = readRange(start, length);
-      const current = loader;
-      return phoneAction(label + " · 0x" + fmt(start), async () => {
-        el("shellOutput").hidden = true;
-        const data = await current.readShell(start, length, halfwords);
-        if (loader !== current) throw Error("Loader session changed");
-        const lines = [data.length + " B · " + (halfwords ? "16-bit registers" : "byte read")];
-        for (let i = 0; i < data.length; i += 16)
-          lines.push(fmt(start + i) + "   " + hex(data.subarray(i, i + 16)));
-        output(label, lines.join("\n"));
-        log(label + " · 0x" + fmt(start) + " · " + lines[0], "OK");
-      });
-    } catch (e) {
-      output(label, e.message);
-    }
-  }
-  for (const item of commands)
-    item.onclick = () => {
-      const key = item.dataset.command;
-      if (busy || !inLiveShell() || !liveCommand(key)) return;
-      if (page !== "phone") {
-        page = "phone";
-        tab("shell");
-      }
-      return liveRead(key, item.textContent);
-    };
   function refresh() {
     const live = inLiveShell();
+    el("cpIdentify").disabled = busy || !live || loader.asic !== 0x1120 ||
+      loader.liveShell !== "u_shell_v5.fia";
+    el("cpScan").disabled = el("cpIdentify").disabled;
+    for (const id of ["cbusStatus","cbusRead","cbusDevice","cbusRegister","cbusCount","uemRead","uemClockRead"])
+      el(id).disabled = el("cpIdentify").disabled;
+    if (active !== "shell" || page !== "dump") following = false;
+    set("liveMode", live ? "Live Memory" : "Connect via UPP & Loader");
     const current = live ? loader : null;
     if (owner !== current) {
       owner = current;
-      readAddress = profile()?.ramBase ?? 0;
-      readLength = 64;
-      el("shellOutput").hidden = true;
-      set("shellResult", "");
-      showLive = false;
-      el("liveAddress").value = fmt(readAddress);
+      el("liveAddress").value = fmt(profile()?.ramBase ?? 0);
       el("liveLength").value = 64;
       el("liveWidth").value = 1;
       el("liveRegion").replaceChildren(new Option("Custom address", ""),
@@ -297,16 +239,12 @@ const shell = (() => {
       syncRegion();
       resetLiveResult();
     }
-    el("liveMemory").hidden = !live || !showLive || active !== "shell" || page !== "phone";
     for (const key of ["liveRegion", "liveAddress", "liveLength", "liveWidth", "liveRefresh", "liveStart", "livePrev", "liveNext"])
       el(key).disabled = busy || !live;
     for (const button of document.querySelectorAll("#liveMap button, #liveRegisterRows button"))
       button.disabled = busy;
     el("liveStop").disabled = !following;
     timerTrace.refreshUpload();
-    for (const item of commands)
-      item.disabled = busy || !(live && liveCommand(item.dataset.command));
-    set("commandStatus", live ? "Live · read only" : "Inactive");
     for (const item of menu)
       item.setAttribute("aria-pressed", String(item.dataset.shell === page));
     if (active !== "shell") return;
@@ -325,171 +263,103 @@ const shell = (() => {
     set("shellState", mode);
   }
   el("shellBoot").onclick = () => el("boot").click();
+  el("cbusCount").oninput = () => {
+    const count=el("cbusCount").valueAsNumber;
+    set("cbusWidth",Number.isInteger(count) && count>=0 && count<=31
+      ? "Estimated width: "+(count+1)+" bits (count + 1)" : "");
+  };
+  el("cbusCount").oninput();
+  el("cbusStatus").onclick = () => {
+    if (el("cbusStatus").disabled) return;
+    const current=loader;
+    return phoneAction("CBUS controller status",async()=>{
+      const registers=[
+        ["CONFIG",0x06010420],["COMMAND",0x06010422],
+        ["TIMING",0x06010430],["CLOCK CONFIG",0x06010034],["CLOCK CONTROL",0x06010036],
+      ];
+      const values=[];
+      for (const [label,address] of registers) {
+        const bytes=await current.readShell(address,2,true);
+        const value=(bytes[0]<<8)|bytes[1];
+        values.push(label+" 0x"+fmt(address)+": 0x"+fmt(value,4)+
+          (address===0x06010422 ? (value&0x400?" · READY":" · BUSY") : ""));
+      }
+      set("cbusResult",values.join("\n"));
+    });
+  };
+  el("cbusRead").onclick = () => {
+    if (el("cbusRead").disabled) return;
+    const fields=["cbusDevice","cbusRegister","cbusCount"].map(el);
+    if (fields.some(input=>!input.value || !input.validity.valid)) {
+      set("cbusResult","Enter device 0–7, register 0–31 and count code 0–31.");
+      return;
+    }
+    const [device,register,count]=fields.map(input=>input.valueAsNumber);
+    return performCbusRead(device,register,count);
+  };
+  el("uemRead").onclick=()=>performCbusRead(1,0x1a,15,{uem:true});
+  el("uemClockRead").onclick=()=>performCbusRead(1,0x1a,15,{uem:true,initializeClock:true});
+  function performCbusRead(device,register,count,{uem=false,initializeClock=false}={}) {
+    if (el("cbusRead").disabled) return;
+    const current=loader;
+    return phoneAction("CBUS read",async()=>{
+      const prefix="Device "+device+" · register 0x"+fmt(register,2)+" · count "+count;
+      set("cbusResult",prefix+" · reading…");
+      try {
+        const result=await current.readCbus(device,register,count,{initializeClock});
+        const message=["Raw data: 0x"+fmt(result.value),
+          "Timeout before command (no request sent)","Timeout waiting for transfer"][result.status];
+        const lines=[prefix];
+        if (result.status===0 && result.value===0)
+          lines.push("Only zeros returned. Device response not confirmed.");
+        lines.push(message,"Final COMMAND: 0x"+fmt(result.command,4));
+        if (result.configAfterIssue!==null) {
+          lines.push("Immediately after issue: CONFIG 0x"+fmt(result.configAfterIssue,4)+
+            " · COMMAND 0x"+fmt(result.commandAfterIssue,4));
+          if (result.status===0 && !(result.commandAfterIssue&0x400))
+            lines.push("Controller transitioned BUSY → READY.");
+        }
+        if (uem && result.status===0 && result.value!==0) {
+          const version=(result.value & 0xfc00)>>>10;
+          lines.push("Version field (NHL4 mapping): 0x"+fmt(version,2));
+        }
+        set("cbusResult",lines.join("\n"));
+      } catch (e) {
+        set("cbusResult",prefix+"\n"+e.message);
+        throw e;
+      }
+    });
+  }
+  function runCoprocessorProbe(scan) {
+    if (el(scan?"cpScan":"cpIdentify").disabled) return;
+    const current = loader;
+    return phoneAction(scan?"Coprocessor scan":"CP15 identification", async () => {
+      const lines = [];
+      set("cpResult","Checking Undefined Instruction handling…");
+      try {
+        const probe = scan ? current.scanCoprocessors : current.identifyCoprocessor;
+        await probe.call(current,({label,value,trapped}) => {
+          lines.push(label + ": " + (label==="Exception self-test" ? "passed" :
+            trapped ? "Undefined Instruction" : value===null?"MRC accepted":"0x"+fmt(value)));
+          set("cpResult",lines.join("\n"));
+        });
+        if (scan) lines.push("One read encoding per slot. Undefined does not prove a coprocessor is absent.");
+        lines.push("Cache data/debug access: not tested by this probe.");
+        set("cpResult",lines.join("\n"));
+      } catch (e) {
+        set("cpResult",[...lines,e.message].join("\n"));
+        throw e;
+      }
+    });
+  }
+  el("cpIdentify").onclick = () => runCoprocessorProbe(false);
+  el("cpScan").onclick = () => runCoprocessorProbe(true);
   for (const key of ["shellSecond", "shellThird"])
     el(key).onclick = () => { if (!el(key).disabled) return el("load").onclick(); };
-  const pageSize = 256;
-  let bytes,
-    base = 0,
-    start = 0,
-    end = 0,
-    offset = 0,
-    request = 0,
-    hit = -1;
-  function show() {
-    const width = Number(el("dumpWidth").value);
-    const little = el("dumpOrder").value === "le";
-    el("dumpOrder").disabled = width === 1;
-    if (!bytes) return;
-    const stop = Math.min(end, offset + pageSize);
-    const rows = [];
-    for (let i = offset; i < stop; i += 16) {
-      const line = bytes.subarray(i, Math.min(stop, i + 16));
-      const groups = [];
-      for (let j = 0; j < line.length; j += width) {
-        const part = line.slice(j, j + width);
-        if (little) part.reverse();
-        groups.push(Array.from(part, (b) => fmt(b, 2)).join(""));
-      }
-      const ascii = Array.from(line, (b) =>
-        b >= 32 && b < 127 ? String.fromCharCode(b) : ".",
-      ).join("");
-      rows.push(
-        fmt(base + i) +
-          "   " +
-          groups.join(" ").padEnd(32 + 16 / width) +
-          "  " +
-          ascii,
-      );
-    }
-    set("dumpHex", rows.join("\n"));
-    set(
-      "dumpPage",
-      fmt(base + offset) +
-        "–" +
-        fmt(base + stop - 1) +
-        " · " +
-        (end - start) +
-        " B selected",
-    );
-    el("dumpPrev").disabled = offset === start;
-    el("dumpNext").disabled = stop === end;
-    if (el("dumpFind").disabled)
-      el("dumpPrev").disabled = el("dumpNext").disabled = true;
-    el("dumpSave").disabled = el("dumpFind").disabled;
-  }
-  function address(key) {
-    const text = el(key).value.trim();
-    if (!/^(?:0x)?[0-9a-f]{1,8}$/i.test(text))
-      throw Error("Invalid hex address");
-    return parseInt(text, 16);
-  }
-  function selectRange() {
-    const origin = address("dumpBase");
-    const first = address("dumpStart") - origin;
-    const length = el("dumpLength").valueAsNumber;
-    if (
-      origin + bytes.length > 0x100000000 ||
-      first < 0 ||
-      !Number.isInteger(length) ||
-      length < 1 ||
-      first + length > bytes.length
-    )
-      throw Error("Range outside the dump");
-    base = origin;
-    start = offset = first;
-    end = first + length;
-    hit = -1;
-    el("dumpFind").disabled = false;
-    set("dumpResult", "");
-    show();
-  }
-  async function open(file) {
-    if (!file) return;
-    const token = ++request;
-    try {
-      if (!file.size || file.size > 0x100000000)
-        throw Error("Invalid file size");
-      const data = new Uint8Array(await file.arrayBuffer());
-      if (token !== request) return;
-      bytes = data;
-      el("dumpBase").value = el("dumpStart").value = "00000000";
-      el("dumpLength").value = data.length;
-      el("dumpRead").disabled = el("dumpFind").disabled = false;
-      set("dumpName", file.name + " · " + data.length + " B");
-      el("notice").hidden = true;
-      selectRange();
-    } catch (e) {
-      if (token === request) error(e);
-    }
-  }
-  el("dumpOpen").onclick = () => el("dumpFile").click();
-  el("dumpFile").onchange = (e) => {
-    const file = e.target.files[0];
-    e.target.value = "";
-    return open(file);
-  };
-  for (const key of ["dumpBase", "dumpStart", "dumpLength"])
-    el(key).oninput = () => {
-      el("dumpSave").disabled = el("dumpFind").disabled = true;
-      el("dumpPrev").disabled = el("dumpNext").disabled = true;
-      set("dumpResult", "Select Show range to apply the selection");
-    };
-  el("dumpRead").onclick = () => {
-    try {
-      selectRange();
-    } catch (e) {
-      set("dumpResult", e.message);
-    }
-  };
-  el("dumpPrev").onclick = () => {
-    offset -= pageSize;
-    show();
-  };
-  el("dumpNext").onclick = () => {
-    offset += pageSize;
-    show();
-  };
-  el("dumpWidth").onchange = el("dumpOrder").onchange = show;
-  el("dumpSave").onclick = () =>
-    download(
-      "dct4-" + fmt(base + start) + "-" + fmt(base + end - 1) + ".bin",
-      bytes.subarray(start, end),
-    );
-  el("dumpPattern").oninput = () => {
-    hit = -1;
-    set("dumpResult", "");
-  };
-  el("dumpFind").onclick = () => {
-    const pattern = el("dumpPattern").value.replace(/\s/g, "");
-    if (!/^(?:[\da-f]{2})+$/i.test(pattern))
-      return set("dumpResult", "Enter complete hex bytes");
-    const needle = Uint8Array.from(pattern.match(/../g), (s) =>
-      parseInt(s, 16),
-    );
-    const area = bytes.subarray(start, end);
-    let pos = area.indexOf(needle[0], hit + 1);
-    while (pos >= 0 && pos + needle.length <= area.length) {
-      if (needle.every((b, i) => area[pos + i] === b)) {
-        hit = pos;
-        offset = start + Math.floor(pos / pageSize) * pageSize;
-        show();
-        set("dumpResult", "Match at 0x" + fmt(base + start + pos));
-        return;
-      }
-      pos = area.indexOf(needle[0], pos + 1);
-    }
-    set(
-      "dumpResult",
-      hit < 0 ? "No match" : "End reached · search again from the start",
-    );
-    hit = -1;
-  };
-  show();
   return {
     get page() {
       return page;
     },
     refresh,
-    open,
   };
 })();
