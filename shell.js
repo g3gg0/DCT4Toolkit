@@ -213,7 +213,7 @@ const shell = (() => {
     el("cpIdentify").disabled = busy || !live || loader.asic !== 0x1120 ||
       loader.liveShell !== "u_shell_v5.fia";
     el("cpScan").disabled = el("cpIdentify").disabled;
-    for (const id of ["cbusStatus","cbusRead","cbusDevice","cbusRegister","cbusCount","uemRead","uemClockRead"])
+    for (const id of ["cbusStatus","cbusRead","cbusDevice","cbusRegister","cbusCount","uemRead","uemClockRead","uemUnlockRead","uemAdcChannel","uemAdcRead"])
       el(id).disabled = el("cpIdentify").disabled;
     if (active !== "shell" || page !== "dump") following = false;
     set("liveMode", live ? "Live Memory" : "Connect via UPP & Loader");
@@ -299,17 +299,36 @@ const shell = (() => {
   };
   el("uemRead").onclick=()=>performCbusRead(1,0x1a,15,{uem:true});
   el("uemClockRead").onclick=()=>performCbusRead(1,0x1a,15,{uem:true,initializeClock:true});
-  function performCbusRead(device,register,count,{uem=false,initializeClock=false}={}) {
+  el("uemUnlockRead").onclick=()=>performCbusRead(1,0x1a,15,{uem:true,initializeClock:true,loadFaid:true});
+  el("uemAdcRead").onclick=()=>{
+    const channel=el("uemAdcChannel").valueAsNumber;
+    if (!Number.isInteger(channel) || channel<0 || channel>13) {
+      set("cbusResult","Enter ADC channel 0–13.");
+      return;
+    }
+    return performCbusRead(1,0x1a,15,{initializeClock:true,adcChannel:channel});
+  };
+  function performCbusRead(device,register,count,{uem=false,initializeClock=false,adcChannel=null,loadFaid=false}={}) {
     if (el("cbusRead").disabled) return;
     const current=loader;
     return phoneAction("CBUS read",async()=>{
-      const prefix="Device "+device+" · register 0x"+fmt(register,2)+" · count "+count;
+      const prefix=adcChannel===null?"Device "+device+" · register 0x"+fmt(register,2)+" · count "+count:
+        "UEM ADC channel "+adcChannel;
       set("cbusResult",prefix+" · reading…");
+      const setup=[];
       try {
-        const result=await current.readCbus(device,register,count,{initializeClock});
+        if (loadFaid) {
+          set("cbusResult",prefix+" · loading handset FAID from flash…");
+          const uploaded=await current.unlockCbusFromFlash();
+          setup.push("Copied "+uploaded.bytes+" bytes from flash 0x"+fmt(uploaded.source)+
+            "; ROM uploader returned 0x"+fmt(uploaded.romReturn)+" (acceptance not yet confirmed).");
+          set("cbusResult",setup.join("\n")+"\nReading UEM…");
+        }
+        const result=await current.readCbus(device,register,count,{initializeClock,adcChannel});
         const message=["Raw data: 0x"+fmt(result.value),
-          "Timeout before command (no request sent)","Timeout waiting for transfer"][result.status];
-        const lines=[prefix];
+          "Timeout before command (no request sent)","Timeout waiting for transfer",
+          "Timeout after ADC trigger"][result.status];
+        const lines=[prefix,...setup];
         if (result.status===0 && result.value===0)
           lines.push("Only zeros returned. Device response not confirmed.");
         lines.push(message,"Final COMMAND: 0x"+fmt(result.command,4));
@@ -323,9 +342,11 @@ const shell = (() => {
           const version=(result.value & 0xfc00)>>>10;
           lines.push("Version field (NHL4 mapping): 0x"+fmt(version,2));
         }
+        if (adcChannel!==null && result.status===0)
+          lines.push("ADC low 10 bits: "+(result.value & 0x3ff));
         set("cbusResult",lines.join("\n"));
       } catch (e) {
-        set("cbusResult",prefix+"\n"+e.message);
+        set("cbusResult",[prefix,...setup,e.message].join("\n"));
         throw e;
       }
     });

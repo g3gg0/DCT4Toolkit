@@ -562,6 +562,9 @@
                 <button id="cbusRead" disabled>Read register</button>
                 <button id="uemRead" disabled>Read UEM version</button>
                 <button id="uemClockRead" disabled>Init CBUS clock + read UEM</button>
+                <button id="uemUnlockRead" disabled>Load flash FAID + read UEM</button>
+                <label>ADC channel <input id="uemAdcChannel" type="number" min="0" max="13" value="0"></label>
+                <button id="uemAdcRead" disabled>Sample UEM ADC</button>
               </div>
               <small id="cbusWidth"></small>
               <pre id="cbusResult" role="status">Connect a UPP 1120 with the live shell.</pre>

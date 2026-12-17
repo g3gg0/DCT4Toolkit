@@ -1,6 +1,7 @@
 /* UPP 1120 CBUS read. Big-endian, Thumb shell entry + ARM body.
  * Params/results at 0x30100: CFG, CMD, status, raw data, final CMD,
- * clock-init flag, CONFIG and COMMAND immediately after issue (u32).
+ * clock-init flag, CONFIG and COMMAND immediately after issue,
+ * optional ADC trigger (zero means no trigger) (u32).
  */
 .text
 .global start
@@ -34,9 +35,31 @@ wait_setup:
 wait_idle:
     ldrh r2, [r4, #2]
     tst r2, #0x400
-    bne send
+    bne adc_setup
     subs r1, r1, #1
     bne wait_idle
+    b done
+adc_setup:
+    ldr r0, [r5, #32]
+    cmp r0, #0
+    beq send
+    mov r1, #0xef
+    strh r1, [r4]
+    ldr r1, adc_command
+    strh r1, [r4, #2]
+    strh r0, [r4, #6]
+    mov r1, #0x10000
+adc_delay:
+    subs r1, r1, #1
+    bne adc_delay
+    mov r1, #0x4000
+    mov r7, #3
+wait_adc:
+    ldrh r2, [r4, #2]
+    tst r2, #0x400
+    bne send
+    subs r1, r1, #1
+    bne wait_adc
     b done
 send:
     ldr r0, [r5]
@@ -74,5 +97,6 @@ done:
     mov r0, #1
     bx lr
 io: .word 0x06010420
-params: .word 0x30100
+params: .word 0x30180
 clock: .word 0x06010034
+adc_command: .word 0x239

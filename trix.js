@@ -114,38 +114,84 @@ function traceEdges(start, bytes) {
 }
 
 class Loader {
-  async readCbus(device, register, countCode, {initializeClock=false} = {}) {
+  async unlockCbusFromFlash() {
+    if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
+      throw Error("CBUS FAID upload requires the live UPP 1120 shell");
+    const source = 0x0100002c, entry = 0x30000;
+    // The target copies flash → RAM itself. Neither the flash FAID nor its
+    // temporary RAM copy is fetched into JavaScript.
+    // Linked ARMv4T words from assets/cbus_unlock.s. The ROM uploader is
+    // specific to this UPP profile; never substitute another handset's FAID.
+    const words = [
+      0x477846c0,0xe92d41f0,0xe10f6000,0xe38600c0,
+      0xe121f000,0xe59f404c,0xe59f504c,0xe3a02000,
+      0xe7d40002,0xe7c50002,0xe2822001,0xe352000e,
+      0x1afffffa,0xe1a00005,0xe5d5100d,0xe3a0200b,
+      0xe3a03000,0xe59f4028,0xe1a0e00f,0xe12fff14,
+      0xe59f5018,0xe5850000,0xe121f006,0xe8bd41f0,
+      0xe3a00001,0xe12fff1e,source,0x30080,0x30090,0x0084001f,
+    ];
+    const image = new Uint8Array(0x94);
+    const view = new DataView(image.buffer);
+    words.forEach((value,i)=>view.setUint32(i*4,value));
+    const write = async (address,bytes) => {
+      const [ack] = await this.#shellRequest(0x32,address,[0,bytes.length,...bytes],1);
+      if (ack !== 0x55) throw Error("FAID uploader RAM write rejected");
+      const actual = await this.readShell(address,bytes.length);
+      if (actual.length !== bytes.length || !actual.every((byte,i)=>byte===bytes[i]))
+        throw Error("FAID uploader RAM verification failed");
+    };
+    return this.#withTraceScratch(entry,image.length,write,async()=>{
+      await write(entry,image);
+      this.report("Uploading handset FAID from flash through ROM CBUS routine");
+      const [ack] = await this.#shellRequest(0x31,entry|1,[],1);
+      if (ack !== 0x55)
+        throw new DOMException("FAID uploader did not return; restart phone","TimeoutError");
+      const bytes = await this.readShell(0x30090,4);
+      return {source,bytes:14,romReturn:new DataView(bytes.buffer,bytes.byteOffset,4).getUint32(0)};
+    });
+  }
+  async readCbus(device, register, countCode, {initializeClock=false,adcChannel=null} = {}) {
     if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
       throw Error("CBUS read requires the live UPP 1120 shell");
     const fields = [[device,7],[register,31],[countCode,31]];
     if (!fields.every(([value,max])=>Number.isInteger(value) && value>=0 && value<=max))
       throw Error("Invalid CBUS device, register or count code");
-    const entry = 0x30000, paramOffset = 0x100;
-    const image = new Uint8Array(paramOffset+32);
+    if (adcChannel!==null && (!Number.isInteger(adcChannel) || adcChannel<0 || adcChannel>13 ||
+        device!==1 || register!==0x1a || countCode!==15))
+      throw Error("Invalid UEM ADC request");
+    const entry = 0x30000, paramOffset = 0x180;
+    const image = new Uint8Array(paramOffset+36);
     const view = new DataView(image.buffer);
     // Linked big-endian ARMv4T payload from assets/cbus_read.s.
     const words = [
-      0x477846c0, 0xe92d00f0, 0xe59f40d4, 0xe59f50d4,
+      0x477846c0, 0xe92d00f0, 0xe59f4120, 0xe59f5120,
       0xe10f6000, 0xe38600c0, 0xe121f000, 0xe5950014,
-      0xe3500000, 0x0a000008, 0xe59f30bc, 0xe3a0002c,
+      0xe3500000, 0x0a000008, 0xe59f3108, 0xe3a0002c,
       0xe1c300b2, 0xe3a00040, 0xe1c300b0, 0xe3a00008,
       0xe1c300b2, 0xe3a00024, 0xe1c300b0, 0xe3a01901,
       0xe3a07001, 0xe1d420b2, 0xe3120b01, 0x1a000002,
-      0xe2511001, 0x1afffffa, 0xea000017, 0xe5950000,
-      0xe1c400b0, 0xe5950004, 0xe1c400b2, 0xe1d400b2,
-      0xe585001c, 0xe1d400b0, 0xe5850018, 0xe3a01c02,
-      0xe2511001, 0x1afffffd, 0xe3a01901, 0xe3a07002,
+      0xe2511001, 0x1afffffa, 0xea00002a, 0xe5950020,
+      0xe3500000, 0x0a00000f, 0xe3a010ef, 0xe1c410b0,
+      0xe59f10b4, 0xe1c410b2, 0xe1c400b6, 0xe3a01801,
+      0xe2511001, 0x1afffffd, 0xe3a01901, 0xe3a07003,
       0xe1d420b2, 0xe3120b01, 0x1a000002, 0xe2511001,
-      0x1afffffa, 0xea000004, 0xe1d400b4, 0xe1d410b6,
-      0xe1810800, 0xe585000c, 0xe3a07000, 0xe5857008,
-      0xe5852010, 0xe121f006, 0xe8bd00f0, 0xe3a00001,
-      0xe12fff1e, 0x06010420, 0x00030100, 0x06010034,
+      0x1afffffa, 0xea000017, 0xe5950000, 0xe1c400b0,
+      0xe5950004, 0xe1c400b2, 0xe1d400b2, 0xe585001c,
+      0xe1d400b0, 0xe5850018, 0xe3a01c02, 0xe2511001,
+      0x1afffffd, 0xe3a01901, 0xe3a07002, 0xe1d420b2,
+      0xe3120b01, 0x1a000002, 0xe2511001, 0x1afffffa,
+      0xea000004, 0xe1d400b4, 0xe1d410b6, 0xe1810800,
+      0xe585000c, 0xe3a07000, 0xe5857008, 0xe5852010,
+      0xe121f006, 0xe8bd00f0, 0xe3a00001, 0xe12fff1e,
+      0x06010420, 0x00030180, 0x06010034, 0x00000239,
     ];
     words.forEach((value,i)=>view.setUint32(i*4,value));
     view.setUint32(paramOffset,countCode);
     view.setUint32(paramOffset+4,0x100 | (device<<5) | register);
     view.setUint32(paramOffset+8,0xffffffff);
     view.setUint32(paramOffset+20,initializeClock?1:0);
+    view.setUint32(paramOffset+32,adcChannel===null?0:((adcChannel<<12)|0x800));
     const write = async (address,bytes) => {
       for (let offset=0;offset<bytes.length;offset+=256) {
         const chunk=bytes.subarray(offset,offset+256);
@@ -163,10 +209,10 @@ class Loader {
       const bytes=await this.readShell(entry+paramOffset+8,24);
       const output=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
       const status=output.getUint32(0), command=output.getUint32(8);
-      if (status>2) throw Error("CBUS payload returned an invalid status");
+      if (status>3) throw Error("CBUS payload returned an invalid status");
       return {status,command,value:status===0?output.getUint32(4):null,
-        configAfterIssue:status===1?null:output.getUint32(16),
-        commandAfterIssue:status===1?null:output.getUint32(20)};
+        configAfterIssue:status===1||status===3?null:output.getUint32(16),
+        commandAfterIssue:status===1||status===3?null:output.getUint32(20)};
     });
   }
   async identifyCoprocessor(onResult) {
