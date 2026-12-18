@@ -609,6 +609,89 @@ class Loader {
       }
     });
   }
+  async profileTracePC(profile, frame, {stopped, progress, sample}) {
+    const {pc,r}=frame, entry=0x3200;
+    validateTraceStart(pc,1);
+    if(!r || r.length!==17 || (!(r[16]&32) && pc%4) || (pc>=entry && pc<entry+112))
+      throw Error("Need a captured entry outside the replay stub.");
+    const reserved=[0xdeadbeef,0xdeadbabe,0xbabeface,0xc01dface];
+    if(reserved.includes(r[6]))throw Error("R6 conflicts with FIQ control values");
+    const trace=await this.#prepareTrace(profile,entry,true);
+    const {write,call,words}=trace;
+    const timing=await this.#withTraceMarker(profile,trace,
+      capture=>this.#calibrateTraceTiming(trace,capture));
+    // BX via R12 leaves R0–11, LR and NZCV free. Keep the harness SP.
+    // POP {PC} instead of BX skipped the first boundary on the RAM ADD probe.
+    const stub=new DataView(new ArrayBuffer(84));
+    [0x477846c0,0xe59f700c,0xe128f007,0xe28f7008,0xe8975fff,
+      0xe12fff1c,r[16],...r.slice(0,12),pc|((r[16]>>>5)&1),r[14]]
+      .forEach((v,i)=>stub.setUint32(i*4,v));
+    const capture=async delay=>{
+      const c=await call(3,delay>>2,delay&3);
+      if(c[1]!==2)throw Error("No FIQ snapshot at delay "+delay);
+      const values=await words(0x4b6b0,17);
+      values[15]=(values[15]-4)>>>0;
+      return values;
+    };
+    await this.#withTraceScratch(entry,stub.byteLength,write,async()=>{
+      await write(entry,new Uint8Array(stub.buffer));
+      let before,delay=timing.zeroDelay,entryDelay;
+      for(;delay>=timing.zeroDelay-96 && !stopped();delay--){
+        progress("Finding first FIQ boundary · delay "+delay);
+        const state=await capture(delay);
+        if(state[15]===pc){
+          if(!r.slice(0,15).every((v,i)=>i===12 || i===13 || v===state[i]) ||
+             ((state[16]^r[16])&0xf0000020))throw Error("Entry registers differ from trace");
+          before=state;
+          entryDelay=delay;
+        }else if(before)break;
+        else if(state[15]<entry || state[15]>=entry+36)
+          throw Error("No confirmed entry boundary at "+fmt(pc));
+      }
+      if(stopped())return;
+      if(!before || delay<timing.zeroDelay-96)
+        throw Error("No distinct successor within calibration window");
+      const baseline=await capture(delay);
+      const same=(a,b)=>a.every((v,i)=>v===b[i]);
+      if(baseline[15]===pc+4 && frame.successor===pc+2 && !((before[16]^baseline[16])&32))
+        throw Error("FIQ skipped the observed successor");
+      if(baseline[15]===pc || !same(baseline,await capture(delay)))
+        throw Error("Unstable first successor; no profile inferred");
+      const cases=[{label:"Trace",input:before}];
+      for(const delta of [4,16,128,256]){
+        for(let i=0;i<8;i++){
+          const input=before.slice();
+          input[i]=(input[i]+delta)>>>0;
+          if(reserved.includes(input[6]))continue;
+          cases.push({label:"R"+i+" +0x"+delta.toString(16),input});
+        }
+      }
+      for(let shift=0;shift<4;shift++){
+        const input=before.slice();
+        for(let i=0;i<8;i++)input[i]=[0,16,32,64,128,256,512,1024][(i+shift)%8];
+        cases.push({label:"Pattern "+shift,input});
+      }
+      // Test even a baseline fall-through: it could be an untaken branch.
+      for(let flags=0;flags<16;flags++){
+        const input=before.slice();
+        input[16]=((before[16]&0x0fffffff)|(flags<<28))>>>0;
+        cases.push({label:"NZCV "+flags.toString(2).padStart(4,"0"),input});
+      }
+      for(const [index,{label,input}] of cases.entries()){
+        if(stopped())return;
+        progress((index+1)+"/"+cases.length+" · "+label+" · delay "+delay);
+        input.slice(0,8).forEach((v,i)=>stub.setUint32(28+i*4,v));
+        stub.setUint32(24,input[16]);
+        if(index)await write(entry+24,new Uint8Array(stub.buffer,24,36));
+        const start=index?await capture(entryDelay):before;
+        if(!same(start,input))throw Error("Entry drift: "+label);
+        if(stopped())return;
+        const after=index?await capture(delay):baseline;
+        const valid=after[15]!==pc && (after[15]===baseline[15] || same(after,await capture(delay)));
+        sample({label,before:start,after,entryDelay,delay,valid});
+      }
+    });
+  }
   async traceFrom(profile, start, repeats, { stopped, onSample, onAttempt = () => {} }) {
     validateTraceStart(start, repeats);
     if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")

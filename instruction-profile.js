@@ -138,7 +138,7 @@ const instructionProfile = (() => {
     const to=pairs[0]?.after[15]; // All pairs for this resume row share the same destination.
     return [...groups.values()].map(({from,count,changed,matches})=>({
       from,count,changed:[...changed].sort((a,b)=>a-b),
-      candidates:(registersOnly ? changed.some(i=>i<15) : changed.size || to!==((from+2)>>>0))
+      candidates:(registersOnly ? [...changed].some(i=>i<15) : changed.size || to!==((from+2)>>>0))
         ? [...matches] : []
     }));
   }
@@ -177,18 +177,57 @@ const instructionProfile = (() => {
     if(low!==undefined)return "BL "+target(((op<<21)>>9)+((low&2047)<<1));
     return "unk";
   }
-  function branchLabel(frames,target=0x3410){
+  function branchLabel(frames,target=0x3410,takenPC=0x3410){
     const valid=frames.filter(f=>f.valid);
     if(!valid.length)return "unk";
     const names="BEQ BNE BCS BCC BMI BPL BVS BVC BHI BLS BGE BLT BGT BLE B".split(" ");
     const matches=names.filter((_,i)=>valid.every(({flags,pc})=>{
       const [n,z,c,v]=[8,4,2,1].map(bit=>!!(flags&bit));
       const taken=[z,!z,c,!c,n,!n,v,!v,c&&!z,!c||z,n===v,n!==v,!z&&n===v,z||n!==v,true];
-      return taken[i]===(pc===0x3410);
+      return taken[i]===(pc===takenPC);
     }));
     if(!matches.length)return "unk";
     return new Set(valid.map(f=>f.flags)).size===16 && matches.length===1
       ? matches[0]+" 0x"+(target>>>0).toString(16).toUpperCase() : "branch candidate";
+  }
+  function profileBranch(samples) {
+    const valid=samples.filter(s=>s.valid);
+    if(!valid.length)return null;
+    const source=valid[0].before[15];
+    const shortMode=!!(valid[0].before[16]&32);
+    const fallthrough=(source+(shortMode?2:4))>>>0;
+    const exchanges=valid.filter(s=>(s.before[16]^s.after[16])&32);
+    if(exchanges.length){
+      const mode=shortMode?"16→32":"32→16";
+      const aligned=exchanges.every(s=>s.after[15]%(shortMode?4:2)===0);
+      const all=exchanges.length===valid.length;
+      const destinations=new Set(exchanges.map(s=>s.after[15]));
+      const dest=destinations.size===1?" → 0x"+[...destinations][0].toString(16).toUpperCase():"";
+      return {opcode:"Mode switch? "+mode+dest,confidence:aligned && all?4:2,
+        reason:exchanges.length+"/"+valid.length+" CPSR.T transitions · "+(aligned?
+          "aligned destination; BX-like behavior, encoding unknown":"destination alignment conflicts with Thumb/ARM model")};
+    }
+    const targets=new Set(valid.map(s=>s.after[15]).filter(pc=>pc!==fallthrough));
+    if(!targets.size)return null;
+    // A changed link register, mode or SP is evidence for a call, exchange
+    // or return, not for a plain condition-code branch.
+    if(valid.some(s=>s.before.some((v,i)=>i!==15 && v!==s.after[i])))return null;
+    const [target]=targets;
+    const flagRuns=valid.filter(s=>s.label?.startsWith("NZCV "));
+    const covered=new Set(flagRuns.map(s=>s.before[16]>>>28)).size;
+    const evidence=covered+"/16 NZCV combinations";
+    if(targets.size!==1)return {opcode:"Bxx (variable target)",confidence:2,reason:evidence+" · no single target"};
+    const fixedInputs=flagRuns.every(s=>s.before.slice(0,16).every((v,i)=>v===flagRuns[0].before[i]));
+    const flagBitTable=valid.map(s=>({valid:true,flags:s.before[16]>>>28,pc:s.after[15]}));
+    const label=branchLabel(flagBitTable,target,target);
+    const resolved=covered===16 && fixedInputs && !["unk","branch candidate"].includes(label);
+    const address="0x"+target.toString(16).toUpperCase();
+    if(shortMode && target===((source+4)>>>0) && valid.every(s=>s.after[15]===target)){
+      return {opcode:"B / 32-bit step? "+address,confidence:2,
+        reason:evidence+" · PC +4, CPSR.T unchanged; branch, wider instruction or skipped boundary unresolved"};
+    }
+    return {opcode:resolved?label:"Bxx "+address,confidence:resolved?5:2,
+      reason:evidence+(resolved?" · matches NZCV truth table":" · branch condition unresolved")};
   }
   function differentialProfile(frames) {
     const valid = frames.filter(f => f.control.atFallthrough && f.measured.atFallthrough &&
@@ -245,6 +284,6 @@ const instructionProfile = (() => {
     }
     return {valid:valid.length, candidates:[...candidates], accesses};
   }
-  return {analyze,label,decode,branchLabel,analyzeTrace,differentialProfile};
+  return {analyze,label,decode,branchLabel,profileBranch,analyzeTrace,differentialProfile};
 })();
 if(typeof module!=="undefined")module.exports=instructionProfile;

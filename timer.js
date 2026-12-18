@@ -22,7 +22,6 @@ const timerTrace = (() => {
     el("branchGo").disabled=busy || !hardwareSession();
     for(const button of el("opGrid").querySelectorAll(".probeOne"))
       button.disabled=busy;
-    el("singleRun").disabled=busy || !hardwareSession();
     el("profGo").disabled = busy || !hardwareSession();
     el("opGo").disabled = busy || !hardwareSession();
     el("calibHardware").disabled = busy || !hardwareSession();
@@ -32,7 +31,39 @@ const timerTrace = (() => {
     return device?.opened && loader?.io === io &&
       loader?.asic === 0x1120 && loader.liveShell === "u_shell_v5.fia" ? loader : null;
   }
-  const timeline=replayFlow.attach(el("flowOrder"),el("opGrid"));
+  const profiles=new WeakMap();
+  function displayProfile(cell,registers,result) {
+    const {opcode,confidence=0,text}=result;
+    const stars=document.createElement("span");
+    stars.className="profileStars";
+    stars.textContent="★".repeat(Math.floor(confidence));
+    if(confidence%1){
+      const half=document.createElement("span");
+      half.className="halfStar";
+      half.textContent="☆";
+      stars.append(half);
+    }
+    stars.append("☆".repeat(5-Math.ceil(confidence)));
+    stars.title="Behavioral confidence "+confidence+"/5 · "+result.reason;
+    stars.setAttribute("aria-label",stars.title);
+    cell.replaceChildren(opcode," ",stars);
+    cell.title=stars.title;
+    let log=registers.querySelector(".traceAnalysisReport");
+    if(!log){
+      log=document.createElement("details");
+      log.className="traceAnalysisReport";
+      log.dataset.hit="log:"+registers.querySelector("details").dataset.hit;
+      const title=document.createElement("summary");
+      title.textContent="Profile log";
+      log.append(title,document.createElement("pre"));
+      registers.append(log);
+    }
+    log.querySelector("pre").textContent=text;
+  }
+  const timeline=replayFlow.attach(el("flowOrder"),el("opGrid"),(hits,cell,registers)=>{
+    const hit=hits.findLast(f=>profiles.has(f));
+    if(hit)displayProfile(cell,registers,profiles.get(hit));
+  });
   function resetListing(observed=false) {
     el("singleProfile").hidden=true;
     if(!observed)timeline.reset();
@@ -334,7 +365,10 @@ const timerTrace = (() => {
       instructionProfile.analyzeTrace(pairs).map(result=>{
         const [registers]=instructionProfile.analyzeTrace(pairs,{registersOnly:true});
         const registerOnly=registers.candidates.filter(candidate=>!result.candidates.includes(candidate));
-        return {...result,pc,registerOnly,candidates:result.candidates.length ?
+        const changes=[...new Set(pairs.map(({before,after})=>before.flatMap((value,i)=>
+          i===15 || value===after[i] ? [] : [names[i]+": "+fmt(value)+" → "+fmt(after[i])]
+        ).join(", ")))].filter(Boolean);
+        return {...result,pc,registerOnly,changes,candidates:result.candidates.length ?
           result.candidates : registerOnly};
       }));
     const candidates=[...new Set(results.flatMap(result=>result.candidates))];
@@ -346,7 +380,7 @@ const timerTrace = (() => {
       candidates.length>1?candidates.length+" candidates":"No instruction identified";
     const text="Analyze · "+outgoing.size+" comparable successor captures\n"+
       "Thumb reference model, not a decoded opcode or a target architecture claim. No bytes read. Separate replays may span multiple instructions; memory effects are not measured.\n"+
-      results.map(({from,pc,count,changed,candidates,registerOnly})=>{
+      results.map(({from,pc,count,changed,candidates,registerOnly,changes})=>{
         const effects=changed.map(i=>names[i]).join(", ") || "none";
         const match=candidates.slice(0,8).join(" / ");
         const missing=pc===((from+2)>>>0) && !changed.length ?
@@ -354,84 +388,100 @@ const timerTrace = (() => {
           "No match in the modeled Thumb instructions.";
         return fmt(from)+" → "+fmt(pc)+" · "+count+" pairs · register/flag changes: "+effects+
           "\n"+(match?"Candidates: "+match+(candidates.length>8?" / +"+(candidates.length-8)+" more":""):missing)+
-          (registerOnly.length?"\nMatches without assuming Thumb flags or PC stride: "+registerOnly.join(" / "):"");
+          (registerOnly.length?"\nMatches without assuming Thumb flags or PC stride: "+registerOnly.join(" / "):"")+
+          (changes.length?"\nObserved: "+changes.slice(0,8).join(" | ")+(changes.length>8?" | …":""):"");
       }).join("\n\n");
-    return {opcode,summary,text};
+    return {opcode,summary,text,unique:candidates.length===1 && results.length===1,
+      strict:results.every(r=>r.candidates.length && !r.registerOnly.includes(r.candidates[0]))};
   }
-  function showSingleProfile(pc, frame, analysis) {
+  function showSingleProfile(pc, frame, analysis, publish) {
     if (busy) return;
-    const panel=el("singleProfile"), input=el("singleHex"), raw=el("singleRaw");
-    const save=el("singleSave"), stop=el("singleStop");
+    const panel=el("singleProfile"), stop=el("singleStop"), current=hardwareSession();
+    const samples=[];
+    let cancelled=false;
     panel.hidden=false;
-    raw.hidden=true;
-    raw.open=false;
-    save.disabled=true;
-    input.value="";
-    set("singleTitle","Behavior at 0x"+fmt(pc));
-    set("singleTiming","Trace: DMA "+frame.c[4]+" · delay "+frame.delay+
-      " · "+analysis.summary);
-    set("singleResult",analysis.text);
+    set("singleTitle","Active profile · 0x"+fmt(pc));
+    set("singleTiming","Trace: DMA "+frame.c[4]+" · delay "+frame.delay+" · "+analysis.summary);
+    // The full measurement log belongs to the selected trace row.
     el("singleClose").onclick=()=>{panel.hidden=true;};
-    const measure=()=>{
-      const current=hardwareSession();
-      if (busy || !current) return;
-      const hex=input.value.trim().toUpperCase();
+    el("singleSave").onclick=()=>download("trace-behavior-"+fmt(pc)+".json",
+      JSON.stringify({source:{pc,frame},analysis,samples}),"application/json");
+    panel.setAttribute("role","status");
+    if(!current){set("singleTiming","Connect the UPP shell for active profiling");return;}
+    stop.hidden=false;
+    stop.onclick=()=>{cancelled=true;};
+    const progress=message=>set("singleTiming","Direct entry · "+message);
+    progress("Calibrating SPI/FIQ…");
+    return phoneAction("Active profile "+fmt(pc),async()=>{
+      let status="Complete";
       try {
-        if (!/^[0-9A-F]{4}$/.test(hex)) throw Error("Enter four hexadecimal digits.");
-        Loader.profileInputs(parseInt(hex,16),-1);
-      } catch(e) { set("singleResult",e.message); return; }
-      const frames=[];
-      let stopped=false;
-      stop.disabled=false;
-      stop.onclick=()=>{stopped=true;stop.disabled=true;};
-      input.disabled=el("singleClose").disabled=true;
-      raw.hidden=save.disabled=true;
-      save.onclick=()=>download("ram-profile-"+fmt(pc)+"-"+hex+".json",
-        JSON.stringify({source:{pc,frame},hex,frames,result:instructionProfile.differentialProfile(frames)}),"application/json");
-      set("singleResult","Calibrating test RAM…");
-      return phoneAction("RAM profile "+hex,async active=>{
-        try {
-          await active.profileLoggedOpcode(payloads["asic2-be"],hex,
-            ()=>stopped || hardwareSession()!==active,f=>{
-              frames.push({...f,attempt:1});
-              save.disabled=false;
-              set("singleResult","Measured "+frames.length+"/9 input pairs");
-            },new Set(),true);
-          const result=instructionProfile.differentialProfile(frames);
-          const lines=[(stopped?"Stopped · ":"")+result.valid+"/9 valid pairs · "+
-            (result.candidates.length?"Candidates: "+result.candidates.join(" / "):"No conclusive match")];
-          const baseline=frames[0]?.measured;
-          for (const [i,f] of frames.entries()) {
-            const label=f.changed<0?"Reference":"R"+f.changed+" +4";
-            if (!baseline?.r || !f.measured.atFallthrough || !f.control.atFallthrough) {
-              lines.push(label+"  ·  no comparable snapshot");
-              continue;
+        await current.profileTracePC(payloads["asic2-be"],frame,{
+          stopped:()=>cancelled || hardwareSession()!==current,progress,
+          sample:s=>samples.push(s)
+        });
+        if(cancelled)status="Stopped";
+      } catch(e) {
+        status=e.message;
+        if(e.name==="TimeoutError" || /RAM verification|transfer|execute|write/i.test(status))throw e;
+      } finally {
+        stop.hidden=true;
+        const valid=samples.filter(s=>s.valid);
+        progress(status+" · "+valid.length+"/"+samples.length+" usable · R12 = entry, SP = harness");
+        if(valid.length){
+          analysis=traceAnalysis(new Set(valid.map(s=>({ref:{values:s.before},values:s.after}))));
+          const effects=[];
+          let literal;
+          for(let i=0;i<17;i++){
+            if(i===15 || !valid.some(s=>s.after[i]!==s.before[i]))continue;
+            const outputs=new Set(valid.map(s=>s.after[i]));
+            const depends=[];
+            const base=valid.find(s=>s.label==="Trace");
+            if(base)for(let j=0;j<8;j++){
+              if(valid.some(s=>s.before[j]!==base.before[j] &&
+                s.before.every((v,k)=>k===j || v===base.before[k]) &&
+                s.after[i]!==base.after[i]))depends.push(names[j]);
             }
-            const compare=i ? baseline.r : f.control.r;
-            const effects=f.measured.r.flatMap((v,j)=>{
-              if (j===15 || v===compare[j]) return [];
-              if (j===f.changed && v===f.inputs[j] && compare[j]===frames[0].inputs[j]) return [];
-              return [names[j]+": "+fmt(compare[j])+" → "+fmt(v)];
-            });
-            const accesses = new Set(result.accesses.map(access =>
-              (access.writes?"write":"read inferred")+" RAM+0x"+fmt(access.offsets[i],3)));
-            effects.push(...accesses);
-            lines.push(label.padEnd(10)+"  "+(effects.join(", ")||"No output change")+" · PC "+fmt(f.measured.pc));
+            const fixed=outputs.size===1 && new Set(valid.map(s=>s.before[i])).size>1;
+            if(fixed && i<8 && valid[0].after[i]>255)
+              literal="LDR "+names[i]+", =0x"+fmt(valid[0].after[i]);
+            const effect=fixed?"constant 0x"+fmt(valid[0].after[i])+
+              (i<8 && valid[0].after[i]>255?" · Thumb equivalent: LDR "+names[i]+", =0x"+fmt(valid[0].after[i])+" (pseudo, source unknown)":""):
+              outputs.size+" output values"+(depends.length?" · sensitive to "+depends.join(", "):"");
+            effects.push(names[i]+": "+effect);
           }
-          set("singleResult",lines.join("\n"));
-        } catch(e) {
-          set("singleResult","Stopped after "+frames.length+" pairs · "+e.message);
-          throw e;
-        } finally {
-          raw.hidden=!frames.length;
-          raw.querySelector("pre").replaceChildren(loggedOpcodeDetails(frames));
-          stop.disabled=true;
-          input.disabled=el("singleClose").disabled=false;
+          const pseudo=analysis.opcode==="unk" && literal && effects.length===1 &&
+            valid.every(s=>s.after[15]===pc+2);
+          if(pseudo)analysis.opcode=literal;
+          const distinct=new Set(valid.map(s=>s.before.join(","))).size;
+          const complete=status==="Complete" && valid.length===samples.length;
+          const coverage=distinct>=33?5:distinct>=17?4:distinct>=9?3:distinct>=3?2:1;
+          const limit=analysis.opcode==="unk"?0:pseudo?3:!analysis.unique?2:!analysis.strict?3:5;
+          analysis.confidence=Math.min(coverage,limit,complete?5:2);
+          analysis.reason=distinct+" distinct inputs · "+(pseudo?"constant result, source unknown":
+            !limit?"no match":!analysis.unique?"ambiguous match":!analysis.strict?"register-only match":
+            "unique model match")+(complete?"":" · incomplete");
+          if(valid.some(s=>s.before[14]!==s.after[14]) &&
+             valid.every(s=>s.after[15]===pc+2 &&
+               s.before.every((v,i)=>i===14 || i===15 || v===s.after[i]))){
+            analysis.opcode="BL (1/2)";
+            analysis.confidence=2.5;
+            analysis.reason="50% heuristic · only R14 changed, PC advanced by 2";
+          }
+          const branch=instructionProfile.profileBranch(samples);
+          if(branch){
+            Object.assign(analysis,branch);
+            if(!complete)analysis.confidence=Math.min(2,analysis.confidence);
+          }
+          analysis.summary=analysis.opcode+" · "+analysis.confidence+"/5 · "+analysis.reason;
+          analysis.text=analysis.summary+"\nActive SPI/FIQ · "+valid.length+" pairs · delay "+valid[0].entryDelay+
+            " → "+valid[0].delay+"\n"+effects.join("\n")+"\n"+analysis.text;
+          const lines=samples.map(({label,before,after,valid})=>label+" → "+fmt(after[15])+
+            (valid?" · "+(after.flatMap((v,i)=>i===15 || v===before[i]?[]:
+              [names[i]+": "+fmt(before[i])+" → "+fmt(v)]).join(", ")||"unchanged"):" · rejected"));
+          publish({...analysis,text:analysis.text+"\n\n"+lines.join("\n")});
         }
-      });
-    };
-    el("singleRun").onclick=measure;
-    panel.scrollIntoView?.({block:"nearest"});
+      }
+    });
   }
   el("opGo").onclick = () => {
     const current = hardwareSession();
@@ -506,7 +556,7 @@ const timerTrace = (() => {
             el("opSave").disabled=false;
             idle++;
             if(c[1]===3) frame.status="returned";
-            else if(!(r[16]&32)) frame.status="not Thumb";
+            else if(!(r[16]&32) && pc%4) frame.status="unaligned 32-bit-mode PC";
             else if(c[4] !== (frame.nopScan?.count ?? delta)) frame.status="wrong transfer length";
             else if(pc>=0x4000 && pc<0x5000) frame.status="before entry";
             else if(pc%2) frame.status="unaligned PC";
@@ -555,34 +605,20 @@ const timerTrace = (() => {
                 analyze.textContent="▶";
                 analyze.setAttribute("aria-label","Profile instruction at "+fmt(pc));
                 const opcodeCell=tr.cells[2];
-                const opcodeLabel=document.createElement("span");
-                opcodeLabel.textContent="unk";
-                opcodeLabel.setAttribute("role","status");
-                opcodeCell.append(opcodeLabel);
+                opcodeCell.textContent="unk";
                 opcodeCell.title="Not analyzed yet";
-                const report=document.createElement("div");
-                report.className="traceAnalysisReport";
-                report.hidden=true;
-                details.querySelector("pre").before(report);
-                const showAnalysis=()=>{
-                  const {opcode,summary,text}=traceAnalysis(outgoing);
-                  opcodeLabel.textContent=opcode;
-                  opcodeCell.title=summary;
-                  report.textContent=text;
-                  report.hidden=false;
-                };
                 const profile=frame=>{
-                  showAnalysis();
-                  details.open=true;
-                  refreshDetails();
-                  return showSingleProfile(pc,frame,traceAnalysis(outgoing));
+                  const successor=[...outgoing].find(hit=>hit.ref.values.every((v,i)=>
+                    i===15 || v===frame.r[i]))?.values[15];
+                  return showSingleProfile(pc,{...frame,successor},traceAnalysis(outgoing),result=>{
+                    profiles.set(frame,result);
+                    displayProfile(opcodeCell,details.parentElement,result);
+                    timeline.update();
+                  });
                 };
                 analyze.onclick=()=>profile(raw[hits.at(-1).index-1]);
                 tr.cells[0].append(analyze);
-                const row={address:pc,tr,hits,outgoing,profile,refresh:()=>{
-                  if(!report.hidden)showAnalysis();
-                  refresh();
-                },heading:null};
+                const row={address:pc,tr,hits,outgoing,profile,refresh,heading:null};
                 byAddress.set(pc,row);
                 insertTraceRow(pc,row,ordered);
                 idle=0;

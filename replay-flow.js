@@ -70,6 +70,9 @@ const replayFlow = (() => {
 
   function hint([pc,a],[next,b],transfer) {
     const notes=[];
+    const modeA=a[0].r[16]&32, modeB=b[0].r[16]&32;
+    if(modeA!==modeB && a.every(f=>(f.r[16]&32)===modeA) && b.every(f=>(f.r[16]&32)===modeB))
+      return "Mode switch? "+(modeA?"16→32":"32→16")+" · CPSR.T changed → ~"+hex(next);
     if (transfer) {
       const lr=stable(a,14), after=stable(b,14);
       const target=" → ~"+hex(next);
@@ -129,7 +132,7 @@ const replayFlow = (() => {
     if(target!==pc+2)delta.prepend("~ → "+hex(target)+" · ");
   }
 
-  function render(body,frames) {
+  function render(body,frames,decorate) {
     const blocks=visits(frames);
     const fragment=document.createDocumentFragment();
     blocks.forEach((v,i)=>{
@@ -159,7 +162,8 @@ const replayFlow = (() => {
         profile.dataset.traceDelay=String(hits.at(-1).delay);
         profile.dataset.traceCount=String(v.delta);
         addressCell.append(profile);
-        row.insertCell().textContent=evidence || "—";
+        const opcode=row.insertCell();
+        opcode.textContent=evidence || "—";
         row.insertCell().textContent=hits.length;
         const details=document.createElement("details");
         details.dataset.hit=v.sweep+":"+v.start+":"+pc;
@@ -180,12 +184,13 @@ const replayFlow = (() => {
         const cell=row.insertCell();
         registerDelta(cell,entry,adjacent?next:transition?following.rows[0]:null);
         cell.append(details);
+        decorate?.(hits,opcode,cell);
         fragment.append(row);
       });
     });
     body.replaceChildren(fragment);
   }
-  function attach(select,grid) {
+  function attach(select,grid,decorate) {
     const listing=grid.querySelector("table");
     const timeline=document.createElement("table");
     const caption=timeline.createCaption();
@@ -203,7 +208,7 @@ const replayFlow = (() => {
     function update() {
       if (timeline.hidden) return;
       const opened=new Set([...body.querySelectorAll("details[open]")].map(d=>d.dataset.hit));
-      render(body,frames);
+      render(body,frames,decorate);
       for (const d of body.querySelectorAll("details")) {
         if (opened.has(d.dataset.hit)) d.open=true;
       }

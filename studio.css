@@ -171,7 +171,11 @@ nav{min-width:0;overflow-x:auto}
 #opGrid tbody tr:hover{background:#193731}
 #opGrid .probeOne{margin-left:10px;padding:1px 6px;min-height:22px;color:var(--blue);font-size:12px}
 #opGrid .traceRegisters{--trace-register-width:clamp(60ch,55vw,92ch)}
-#opGrid .traceAnalysisReport{white-space:pre-wrap;overflow-wrap:anywhere;max-width:var(--trace-register-width);margin:8px 0}
+#opGrid .traceAnalysisReport{margin-top:5px}
+#opGrid .traceAnalysisReport pre{overflow-wrap:anywhere}
+#opGrid .profileStars{color:#f5c35b;letter-spacing:1px;white-space:nowrap;cursor:help;margin-left:5px}
+#opGrid .halfStar{position:relative}
+#opGrid .halfStar::before{content:"★";position:absolute;left:0;clip-path:inset(0 50% 0 0)}
 #timerPanel summary{cursor:pointer}
 #opGrid details summary{margin:0;color:var(--blue)}
 #opGrid pre{white-space:pre-wrap;max-width:52ch;max-height:230px;overflow:auto;margin:8px 0}
