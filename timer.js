@@ -20,8 +20,9 @@ const timerTrace = (() => {
   }
   function refreshUpload(){
     el("branchGo").disabled=busy || !hardwareSession();
-    for(const button of el("opBody").querySelectorAll(".probeOne"))
+    for(const button of el("opGrid").querySelectorAll(".probeOne"))
       button.disabled=busy;
+    el("singleRun").disabled=busy || !hardwareSession();
     el("profGo").disabled = busy || !hardwareSession();
     el("opGo").disabled = busy || !hardwareSession();
     el("calibHardware").disabled = busy || !hardwareSession();
@@ -33,6 +34,7 @@ const timerTrace = (() => {
   }
   const timeline=replayFlow.attach(el("flowOrder"),el("opGrid"));
   function resetListing(observed=false) {
+    el("singleProfile").hidden=true;
     if(!observed)timeline.reset();
     el("opBody").replaceChildren();
     const headings=el("opAddressHeading").parentElement.cells;
@@ -219,7 +221,7 @@ const timerTrace = (() => {
       const base=frames.find(y=>y.name==="NOP" && y.index===x.index && y.attempt===x.attempt && y.valid);
       const before=x.valid && base ? [...base.r.slice(0,15),stack?0x3402:0x3400,base.r[16]] : null;
       if(before && stack)before[13]=x.inputs[4];
-      block.append("Pass "+(x.index+1)+" | delta "+x.c[4]+(x.valid?"":" | rejected"),
+      block.append("Pass "+(x.index+1)+(x.valid?"":" | rejected"),
         before?" | vs input + NOP control":" | no reference",
         "\nInput: ",registers(x.inputs),"\n",
         registers([...x.r.slice(0,15),x.pc,x.r[16]],before),
@@ -350,6 +352,103 @@ const timerTrace = (() => {
       }).join("\n\n");
     return {opcode,summary,text};
   }
+  async function showSingleProfile(pc, frame, analysis) {
+    if (busy) return;
+    const panel=el("singleProfile"), input=el("singleHex"), raw=el("singleRaw");
+    const save=el("singleSave"), stop=el("singleStop");
+    panel.hidden=false;
+    raw.hidden=true;
+    raw.open=false;
+    save.disabled=true;
+    input.value="";
+    set("singleTitle","Profile 0x"+fmt(pc));
+    set("singleTiming","Trace: DMA "+frame.c[4]+" · delay "+frame.delay+
+      " · "+analysis.summary+" · RAM replay uses independent calibration");
+    set("singleResult",analysis.text);
+    el("singleClose").onclick=()=>{panel.hidden=true;};
+    const measure=()=>{
+      const current=hardwareSession();
+      if (busy || !current) return;
+      const hex=input.value.trim().toUpperCase();
+      try {
+        if (!/^[0-9A-F]{4}$/.test(hex)) throw Error("Enter four hexadecimal digits.");
+        Loader.profileInputs(parseInt(hex,16),-1);
+      } catch(e) { set("singleResult",e.message); return; }
+      const frames=[];
+      let stopped=false;
+      stop.disabled=false;
+      stop.onclick=()=>{stopped=true;stop.disabled=true;};
+      input.disabled=el("singleClose").disabled=true;
+      raw.hidden=save.disabled=true;
+      save.onclick=()=>download("ram-profile-"+fmt(pc)+"-"+hex+".json",
+        JSON.stringify({source:{pc,frame},hex,frames,result:instructionProfile.differentialProfile(frames)}),"application/json");
+      set("singleResult","Calibrating test RAM…");
+      return phoneAction("RAM profile "+hex,async active=>{
+        try {
+          await active.profileLoggedOpcode(payloads["asic2-be"],hex,
+            ()=>stopped || hardwareSession()!==active,f=>{
+              frames.push({...f,attempt:1});
+              save.disabled=false;
+              set("singleResult","Measured "+frames.length+"/9 input pairs");
+            },new Set(),true);
+          const result=instructionProfile.differentialProfile(frames);
+          const lines=[(stopped?"Stopped · ":"")+result.valid+"/9 valid pairs · "+
+            (result.candidates.length?"Candidates: "+result.candidates.join(" / "):"No conclusive match")];
+          const baseline=frames[0]?.measured;
+          for (const [i,f] of frames.entries()) {
+            const label=f.changed<0?"Reference":"R"+f.changed+" +4";
+            if (!baseline?.r || !f.measured.atFallthrough || !f.control.atFallthrough) {
+              lines.push(label+"  ·  no comparable snapshot");
+              continue;
+            }
+            const compare=i ? baseline.r : f.control.r;
+            const effects=f.measured.r.flatMap((v,j)=>{
+              if (j===15 || v===compare[j]) return [];
+              if (j===f.changed && v===f.inputs[j] && compare[j]===frames[0].inputs[j]) return [];
+              return [names[j]+": "+fmt(compare[j])+" → "+fmt(v)];
+            });
+            const accesses = new Set(result.accesses.map(access =>
+              (access.writes?"write":"read inferred")+" RAM+0x"+fmt(access.offsets[i],3)));
+            effects.push(...accesses);
+            lines.push(label.padEnd(10)+"  "+(effects.join(", ")||"No output change")+" · PC "+fmt(f.measured.pc));
+          }
+          set("singleResult",lines.join("\n"));
+        } catch(e) {
+          set("singleResult","Stopped after "+frames.length+" pairs · "+e.message);
+          throw e;
+        } finally {
+          raw.hidden=!frames.length;
+          raw.querySelector("pre").replaceChildren(loggedOpcodeDetails(frames));
+          stop.disabled=true;
+          input.disabled=el("singleClose").disabled=false;
+        }
+      });
+    };
+    el("singleRun").onclick=measure;
+    panel.scrollIntoView?.({block:"nearest"});
+    // Only the debugger's test-code RAM has a trusted byte source here.
+    // Never use an inferred mnemonic or a ROM data-window read as an opcode.
+    const current=hardwareSession();
+    if (!current || pc < 0x3400 || pc >= 0x3500) return;
+    set("singleResult","Reading test-RAM opcode at 0x"+fmt(pc)+"…");
+    let hex;
+    await run("Read test-RAM opcode",async()=>{
+      try {
+        const bytes=await current.readShell(pc,2);
+        if (bytes.length!==2) throw Error("Incomplete opcode read");
+        const word=new DataView(bytes.buffer,bytes.byteOffset,2).getUint16(0);
+        Loader.profileInputs(word,-1);
+        hex=fmt(word,4);
+      } catch(e) {
+        if (el("singleRun").onclick===measure && !panel.hidden)
+          set("singleResult",analysis.text+"\n\nRAM measurement not started: "+e.message);
+      }
+    });
+    if (!hex || busy || hardwareSession()!==current || panel.hidden ||
+        el("singleRun").onclick!==measure || input.value) return;
+    input.value=hex;
+    return measure();
+  }
   el("opGo").onclick = () => {
     const current = hardwareSession();
     if (busy || !current) return;
@@ -363,8 +462,16 @@ const timerTrace = (() => {
     } catch (e) { set("opStatus",e.message); return; }
     return phoneAction("Opcode trace", async () => {
       let stopped=false, idle=0, sweep, reason="Sweep finished";
-      const raw=[], ordered=[], stop=el("opStop");
+      const raw=[], attempts=[], ordered=[], stop=el("opStop");
       const byAddress=new Map(), windows=new Map();
+      el("opGrid").onclick=event=>{
+        const button=event.target.closest("[data-trace-pc]");
+        if (!button || busy) return;
+        const pc=Number(button.dataset.tracePc);
+        const frame=raw.find(f=>f.pc===pc && f.delay===Number(button.dataset.traceDelay) &&
+          f.delta===Number(button.dataset.traceCount));
+        if (frame && byAddress.has(pc)) byAddress.get(pc).profile(frame);
+      };
       const windowKey=(delta,delay)=>delta+":"+delay;
       const reference=hit=>{
         const pc=hit.values[15], predecessor=(pc-2)>>>0;
@@ -397,23 +504,26 @@ const timerTrace = (() => {
       stop.disabled=false;
       stop.onclick=()=>{stopped=true;stop.disabled=true;set("opStatus","Stopping after current call…")};
       el("opSave").disabled=true;
-      el("opSave").onclick=()=>download("opcode-trace.json",JSON.stringify({start,runs,frames:raw}),"application/json");
+      el("opSave").onclick=()=>download("opcode-trace.json",JSON.stringify({start,runs,frames:raw,attempts}),"application/json");
       resetListing(true);
       timeline.reset(raw);
-      const summary=()=>byAddress.size+" observed PCs · "+raw.length+" attempts";
+      const summary=()=>byAddress.size+" observed PCs · "+(attempts.length || raw.length)+" attempts";
       set("opStatus","Calibrating…");
       try {
         await current.traceFrom(payloads["asic2-be"],start,runs,{
           stopped:()=>stopped || hardwareSession()!==current,
+          onAttempt(frame) { attempts.push(frame); },
           onSample(frame) {
-            const {r,c,pc,delay,delta}=frame;
+            const {r,c,pc,delay,delta,coarse,nops,referenceInstructions}=frame;
+            const timing = coarse === undefined ? String(delay) :
+              referenceInstructions + " RAM instruction budget · " + coarse + " loops + " + nops + " NOP";
             if(sweep!==delta){sweep=delta;idle=0;}
             raw.push(frame);
             el("opSave").disabled=false;
             idle++;
             if(c[1]===3) frame.status="returned";
             else if(!(r[16]&32)) frame.status="not Thumb";
-            else if(c[4]!==delta) frame.status="tick outlier";
+            else if(c[4] !== (frame.nopScan?.count ?? delta)) frame.status="wrong transfer length";
             else if(pc>=0x4000 && pc<0x5000) frame.status="before entry";
             else if(pc%2) frame.status="unaligned PC";
             else {
@@ -458,8 +568,8 @@ const timerTrace = (() => {
                 const analyze=document.createElement("button");
                 analyze.type="button";
                 analyze.className="probeOne";
-                analyze.textContent="Analyze";
-                analyze.setAttribute("aria-label","Analyze instruction at "+fmt(pc));
+                analyze.textContent="▶";
+                analyze.setAttribute("aria-label","Profile instruction at "+fmt(pc));
                 const opcodeCell=tr.cells[2];
                 const opcodeLabel=document.createElement("span");
                 opcodeLabel.textContent="unk";
@@ -477,13 +587,15 @@ const timerTrace = (() => {
                   report.textContent=text;
                   report.hidden=false;
                 };
-                analyze.onclick=()=>{
+                const profile=frame=>{
                   showAnalysis();
                   details.open=true;
                   refreshDetails();
+                  return showSingleProfile(pc,frame,traceAnalysis(outgoing));
                 };
+                analyze.onclick=()=>profile(raw[hits.at(-1).index-1]);
                 tr.cells[0].append(analyze);
-                const row={address:pc,tr,hits,outgoing,refresh:()=>{
+                const row={address:pc,tr,hits,outgoing,profile,refresh:()=>{
                   if(!report.hidden)showAnalysis();
                   refresh();
                 },heading:null};
@@ -511,8 +623,8 @@ const timerTrace = (() => {
               for(const updated of affected)updated.refresh();
             }
             if(raw.length===1 || raw.length%runs===0)timeline.update();
-            set("opStatus",summary()+" · delay "+delay+" · resume 0x"+fmt(pc)+" · "+frame.status);
-            if(idle>=runs*32){reason="No new address in 32 delay windows";return false}
+            set("opStatus",summary()+" · "+timing+" · resume 0x"+fmt(pc)+" · "+frame.status);
+            if (idle >= runs * 128) { reason = "No new address in recent captures"; return false; }
             return !stopped;
           }
         });
@@ -542,17 +654,17 @@ const timerTrace = (() => {
       try {
         await current.markerTest(payloads["asic2-be"], runs, sample => {
           frames.push(sample);
-          const {ref,delay,r,k} = sample;
+          const {ref,r} = sample;
           const hist = new Map();
           for (const f of frames) {
-            const key = "Δ" + f.c[4] + " · " + (f.ok ? f.k + " executed" : "invalid / outside marker");
+            const key = f.nops + " NOP · " + (f.ok ? f.k + " executed" : "invalid / outside marker");
             hist.set(key, (hist.get(key) || 0) + 1);
           }
           set("calibHardwareState", "Marker " + frames.length + "/" + runs);
           set("timerCalibResult", [
-            "Reference " + ref[1] + " loops · Δ" + ref[4] + " · delay " + delay,
+            "Reference " + ref[1] + " loops · direct selection of the marker instruction",
             "R0–R7 + Thumb/PC consistent: " + frames.filter(f => f.ok).length + "/" + frames.length,
-            "Target 8 ±2: " + frames.filter(f => f.ok && Math.abs(f.k-8)<=2).length + "/" + frames.length,
+            "Expected marker: " + frames.filter(f => f.ok && f.k === f.expected).length + "/" + frames.length,
             ...Array.from(hist, ([key,n]) => key + ": " + n),
             "Last resume PC 0x" + fmt(r[15]-4) + " · CPSR 0x" + fmt(r[16]),
             "R0–R7 " + r.slice(0,8).map(x => fmt(x)).join(" ")
@@ -586,7 +698,6 @@ const timerTrace = (() => {
       set("timerCalibResult", "");
       const state = (message) => {
         set("calibHardwareState", message);
-        log(message);
       };
       const rows = el("calibRows"), measurements = el("calibMeasurements"), stop = el("calibStop");
       const series = [];
@@ -600,17 +711,18 @@ const timerTrace = (() => {
         set("calibHardwareState", "Stopping after current sample…");
       };
       try {
-        await current.calibrateTimer(profile.entryPoint, bytes, state, {
+        const reference = await current.calibrateTimer(profile.entryPoint, bytes, state, {
+          profile,
           runs,
           onSample(sample, i) {
             series.push(sample);
-            const { count, delta, phase, timer } = sample;
-            const mismatch = delta !== series[0].delta;
-            const status = !i ? "Reference" : mismatch ? "Delta mismatch" : "OK";
+            const { count, units, completed, status: flags } = sample;
+            const mismatch = count !== series[0].count;
+            const status = !i ? "Reference" : mismatch ? "Loop deviation" : "OK";
             const follow = measurements.scrollHeight - measurements.scrollTop <= measurements.clientHeight + 2;
             const row = rows.insertRow();
             if (mismatch) row.className = "mismatch";
-            for (const value of [i, count, delta, phase, timer, status])
+            for (const value of [i, count, count - series[0].count, completed + '/' + units, '0x' + fmt(flags, 4), status])
               row.insertCell().textContent = value;
             measurements.hidden = false;
             if (follow) measurements.scrollTop = measurements.scrollHeight;
@@ -619,7 +731,8 @@ const timerTrace = (() => {
             return !stopped;
           },
         });
-        state(`Calibration ${stopped ? "stopped" : "complete"} · ${series.length - 1}/${runs} jitter runs · restart the phone after use`);
+        if (reference?.timing) showCalibration(series);
+        state(`Calibration ${stopped ? "stopped" : "complete"} · ${series.length - 1}/${runs} jitter runs`);
       } catch (e) {
         set("calibHardwareState", "Calibration failed · restart the phone before retrying");
         throw e;
@@ -658,23 +771,29 @@ const timerTrace = (() => {
   ];
   function showCalibration([ref, ...runs]) {
     const lines = [
-      "Reference      " + ref.count + " loops   ·   Timer1 Δ " + ref.delta + " ticks",
+      "Reference      " + ref.count + " loops",
     ];
+    if (ref.timing) {
+      lines.push("RAM markers    Loops + NOPs → executed instructions",
+        ...ref.timing.samples.map(({ coarse, nops, instructions }) =>
+          "               " + coarse + " + " + nops + " → " + instructions));
+    }
     if (runs.length) {
-      const counts = runs.filter(s => s.delta === ref.delta).map(s => s.count).sort((a,b) => a-b);
+      const counts = runs.map(s => s.count).sort((a,b) => a-b);
       const n = counts.length;
-      lines.push("", "Timer1 match   " + n + "/" + runs.length + " (" +
-        (100*n/runs.length).toFixed(1) + "%)   ·   rejected " + (runs.length-n));
+      const matches = counts.filter(value => value === ref.count).length;
+      lines.push("", "Exact match    " + matches + "/" + runs.length + " (" +
+        (100*matches/runs.length).toFixed(1) + "%)");
       if (n) {
         const mean = counts.reduce((a,b) => a+b, 0) / n;
         const median = (counts[Math.floor((n-1)/2)] + counts[Math.floor(n/2)]) / 2;
         const sigma = Math.sqrt(counts.reduce((sum,c) => sum + (c-mean)**2, 0) / n);
         lines.push("Loop count     min " + counts[0] + "   max " + counts[n-1] +
           "   mean " + mean.toFixed(2) + "   median " + median,
-          n < 2 ? "Jitter         need two matching runs" :
+          n < 2 ? "Jitter         need two runs" :
           "Jitter         peak-to-peak " + (counts[n-1]-counts[0]) +
           "   σ " + sigma.toFixed(3) + " loops");
-      } else lines.push("No matching runs · loop statistics unavailable");
+      } else lines.push("No runs · loop statistics unavailable");
     }
     set("timerCalibResult", lines.join("\n"));
   }

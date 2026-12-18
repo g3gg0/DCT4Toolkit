@@ -81,6 +81,28 @@ function validateTraceStart(start, repeats) {
     if (start >= lo && start < hi) throw Error("Start address overlaps trace RAM or stacks.");
 }
 
+// Skip stable plateaus, but retain the adjacent samples when a change is
+// found. Bound each hop: a replay can revisit the same state after a branch.
+async function findTraceChange(current, lastDelay, probe, sameState, maxStride = 16) {
+  let before = current;
+  for (let stride = 1; before.delay > lastDelay; stride = Math.min(stride * 2, maxStride)) {
+    let after = await probe(Math.max(lastDelay, before.delay - stride));
+    if (!after) return null;
+    if (sameState(current, after)) {
+      before = after;
+      continue;
+    }
+    while (before.delay - after.delay > 1) {
+      const middle = await probe(Math.floor((before.delay + after.delay) / 2));
+      if (!middle) return null;
+      if (sameState(current, middle)) before = middle;
+      else after = middle;
+    }
+    return { before, after };
+  }
+  return null;
+}
+
 // Static Thumb-1 edges within the selected code. Never infer a unique
 // predecessor at a join. Indirect transfers have no static destination.
 function traceEdges(start, bytes) {
@@ -305,10 +327,9 @@ class Loader {
       }
     }
   }
-  async #prepareTrace(profile, start, short, installMarker = false) {
+  async #prepareTrace(profile, start, short) {
     if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
       throw Error("Wrong shell");
-    this.report("Trace setup · checking payload");
     const image = Uint8Array.from(atob(profile.data), (c) => c.charCodeAt(0));
     const hash = Array.from(
       new Uint8Array(await crypto.subtle.digest("SHA-256", image)),
@@ -316,18 +337,12 @@ class Loader {
     ).join("");
     if (
       hash !==
-      "c21097aef6ad175864ad7196b0aa16ee35689e0d2467e1e5b954e8333b606bd7"
+      "71584acb8cde4c8d67ffb35b1ce52fdcf7fe2a8f1ee2d06a0362becb77ebdf63"
     )
       throw Error("Unsupported marker build");
     const v = new DataView(image.buffer);
-    v.setUint32(0xec0, start + 1);
-    v.setUint16(0x620, 0x2400); // one attempt, no delta filtering
-    const marker = new Uint8Array(386);
-    for (let i = 0; i < 192; i++) {
-      marker[2 * i] = 0x20 + (i % 7);
-      marker[2 * i + 1] = i + 1;
-    }
-    marker.set([0xe7, 0xfe], 384);
+    const units = short ? 16 : 256;
+    v.setUint32(profile.symbols.romcall_addr - 0x4000, start + 1);
     const write = async (a, b) => {
       for (let i = 0; i < b.length; i += 256) {
         const part = b.slice(i, i + 256);
@@ -350,26 +365,21 @@ class Loader {
         throw Error("Trace RAM verification failed at 0x" + fmt(a));
     };
 
-    // Pinned ASIC2 BE build: timing_step and timing_calib compare +1.
-    if (short) {
-      v.setUint16(0x2ea, 0x3401);
-      v.setUint16(0x35a, 0x3201);
-    }
-    // SAVED is state+4, not state+8. IRQ diagnostics own config[2:4].
-    v.setUint16(0x328, 0x3004);
-    v.setUint16(0x618, 0x6911); // delay from config[4], replaced by delta on return
-    if (installMarker) await write(0x3400, marker);
-    this.report("Trace setup · uploading and checking RAM image in 256-byte blocks");
     await write(0x4000, image);
     await write(0x4b5a8, new Uint8Array(4));
-    const call = async (cmd, d = 0) => {
+    const call = async (cmd, loops = 0, nops = 0, count = units) => {
       const b = new Uint8Array(20);
       b[3] = cmd;
-      new DataView(b.buffer).setUint32(16, d);
+      new DataView(b.buffer).setUint32(12, count);
+      new DataView(b.buffer).setUint32(16, (nops << 16) | loops);
       await write(0x2000, b);
-      if ((await this.#shellRequest(0x31, 0x4499, [], 1))[0] !== 85)
+      if ((await this.#shellRequest(0x31, profile.entryPoint, [], 1))[0] !== 85)
         throw Error("execute");
-      return words(0x2000, 5);
+      const response = await words(0x2000, 5);
+      if (cmd !== 1 && (response[0] !== cmd || response[2] !== count ||
+          !(response[3] & 0x800) || response[4] !== count))
+        throw Error("Incomplete transfer: " + response);
+      return response;
     };
     const words = async (a, n) => {
       const b = await this.#readTraceBytes(a, n * 4);
@@ -378,15 +388,76 @@ class Loader {
       );
     };
 
-    this.report("Trace setup · initializing interrupt handler");
     if ((await call(1))[1] !== 1) throw Error("Trace initialization failed");
-    this.report("Trace setup · calibrating");
     const ref = await call(2);
+    if (ref[1] < 20 || ref[1] >= 65536) throw Error("Invalid loop reference: " + ref);
     return { ref, call, words, write };
+  }
+  async #withTraceMarker(profile, trace, measure) {
+    const entry = 0x3400;
+    const marker = new Uint8Array(386);
+    for (let i = 0; i < 192; i++) {
+      marker[2 * i] = 0x20 + (i % 7);
+      marker[2 * i + 1] = i + 1;
+    }
+    marker.set([0xe7, 0xfe], 384);
+    const target = new Uint8Array(4);
+    new DataView(target.buffer).setUint32(0, entry | 1);
+    const { call, words, write } = trace;
+    const capture = async (delay, count) => {
+      const coarse = delay >> 2, nops = delay & 3;
+      const c = await call(3, coarse, nops, count);
+      if (c[0] !== 3 || c[1] !== 2) throw Error("Marker capture failed: " + c);
+      const r = await words(0x4b6b0, 17);
+      const k = (r[15] - 4 - entry) / 2;
+      const ok = Number.isInteger(k) && k >= 0 && k <= 192 &&
+        !!(r[16] & 32) && r[7] === (entry | 1) &&
+        r.slice(0, 7).every((x, j) => x === (k <= j ? 0 : k - ((k - 1 - j) % 7)));
+      return { coarse, nops, c, r, k, ok };
+    };
+    const pointer = profile.symbols.romcall_addr;
+    return this.#withTraceScratch(entry, marker.length, write, async () => {
+      await write(entry, marker);
+      return this.#withTraceScratch(pointer, target.length, write, async () => {
+        await write(pointer, target);
+        return measure(capture);
+      });
+    });
+  }
+  async #calibrateTraceTiming(trace, capture) {
+    // Measure four phases and the next loop boundary. The register markers
+    // prove the executed count independently of the interrupted PC.
+    const anchor = (trace.ref[1] - 5) * 4;
+    const samples = [];
+    for (let phase = 0; phase <= 4; phase++) {
+      const sample = await capture(anchor + phase, trace.ref[4]);
+      if (!sample.ok || sample.k === 0 || sample.k >= 192 ||
+          (phase && sample.k !== samples[0].instructions - phase))
+        throw Error("Fine calibration did not resolve consecutive instruction boundaries");
+      samples.push({ coarse: sample.coarse, nops: sample.nops, instructions: sample.k });
+    }
+    return { zeroDelay: anchor + samples[0].instructions, samples };
+  }
+  async #scanNopGap(before, after, phases, capture, stopped) {
+    // Both calibrated pairs straddle the same gap. Their residues differ
+    // by two, covering all four NOPs without moving a sample in time.
+    const target = before.pc + 2;
+    for (const phase of phases) {
+      for (const delay of [before.delay, after.delay]) {
+        if (stopped()) return [];
+        if (delay + phase.shift < 4) continue;
+        const sample = await capture(delay, phase);
+        if (!sample || sample.c[1] !== 2 || !(sample.r[16] & 32) || sample.pc !== target) continue;
+        const confirm = await capture(delay, phase);
+        if (confirm && confirm.c[1] === 2 && sample.r.every((v,i) => v === confirm.r[i]))
+          return [sample, confirm];
+      }
+    }
+    return [];
   }
   static ramProbes() {
     // All snippets run from private RAM; the terminal branch preserves flags
-    // and registers until IRQ. No arbitrary bytes or entry points from the UI.
+    // and registers until FIQ. No arbitrary bytes or entry points from the UI.
     return [
       ["NOP",0x46c0], ["ADD",0x1840], ["SUB",0x1a40], ["MUL",0x4348],
       ["AND",0x4008], ["ORR",0x4308], ["EOR",0x4048], ["CMP",0x4288],
@@ -411,9 +482,7 @@ class Loader {
     const probes = Loader.ramBranchProbes.filter(op => only === null || op === only);
     if (!probes.length) throw Error("Unsupported RAM branch probe");
     const {call,words,write,ref}=await this.#prepareTrace(profile,0x3400,true);
-    const loops=ref[1]-25*(ref[4]-2);
-    if(ref[0]!==2 || ![2,3].includes(ref[4]) || Math.abs(loops-29)>4)
-      throw Error("Unexpected calibration: "+ref);
+    const loops = ref[1];
     await this.#withTraceScratch(0x3400,18,write,async()=>{
       for(const op of probes){
         // BX PC; padding; ARM MSR CPSR_f,R5; BX R6; Thumb branch;
@@ -422,9 +491,9 @@ class Loader {
           0xe1,0x2f,0xff,0x16,op>>>8,op&255,0xe7,0xfe,0xe7,0xfe));
         for(let flags=0;flags<16;flags++){
           if(stopped())return;
-          await write(0x4ed8,Uint8Array.of(flags<<4,0,0,0,0,0,0x34,0x0d));
-          const c=await call(3,loops-18);
-          if(c[0]!==3||![2,4].includes(c[1]))throw Error("Invalid IRQ response: "+c);
+          await write(profile.symbols.romcall_r5,Uint8Array.of(flags<<4,0,0,0,0,0,0x34,0x0d));
+          const c=await call(3,loops-19,1);
+          if(c[0]!==3||c[1]!==2)throw Error("Invalid FIQ response: "+c);
           const r=await words(0x4b6b0,17),pc=(r[15]-4)>>>0;
           sample({op,flags,r,pc,valid:(r[16]>>>28)===flags && !!(r[16]&32) && [0x340e,0x3410].includes(pc)});
         }
@@ -436,9 +505,7 @@ class Loader {
     if(only!==null && !probes.some(([name])=>name===only))throw Error("Unsupported RAM probe");
     const vectors = [[5,3,4],[0x80000000,1,8],[7,7,12],[0x12345678,0xf00000ff,0]];
     const {call,words,write,ref} = await this.#prepareTrace(profile,0x3400,true);
-    const loops = ref[1]-25*(ref[4]-2);
-    if(ref[0]!==2 || ![2,3].includes(ref[4]) || Math.abs(loops-29)>4)
-      throw Error("Unexpected calibration: "+ref);
+    const loops = ref[1];
     const pack = data => {
       const bytes=new Uint8Array(data.length*4);
       data.forEach((v,i)=>new DataView(bytes.buffer).setUint32(i*4,v));
@@ -449,7 +516,7 @@ class Loader {
       const inputs=[a,b,0x3500,offset,0x3520,0x1555,0x2666];
       const memory=Array.from({length:10},(_,i)=>(0xa5010000+index*256+i)>>>0);
       if(stopped())return;
-      await write(0x4ec4,pack(inputs));
+      await write(profile.symbols.romcall_r0,pack(inputs));
       for(const [name,...ops] of probes){
         if(stopped())return;
         const arm=name==="BX PC";
@@ -458,8 +525,8 @@ class Loader {
         await write(0x3400,code);
         await write(0x3500,pack(memory));
         if(stopped())return;
-        const c=await call(3,loops-14);
-        if(c[0]!==3||![2,4].includes(c[1]))throw Error("Invalid IRQ response: "+c);
+        const c=await call(3,loops-15,1);
+        if(c[0]!==3||c[1]!==2)throw Error("Invalid FIQ response: "+c);
         const r=await words(0x4b6b0,17), after=await words(0x3500,10);
         const pc=(r[15]-4)>>>0;
         sample({name,index,ops,ref,inputs,memory,after,r,c,pc,
@@ -470,17 +537,39 @@ class Loader {
     if(only===null)await run();
     else await this.#withTraceScratch(0x3400,0x128,write,run);
   }
-  async profileLoggedOpcode(profile, hex, stopped, sample, completed = new Set()) {
+  static profileInputs(op, changed, data = 0x3500) {
+    const inputs = [0, 0x10, 0x20, 0x40, 0x80, 0x100, 0x120, 0x140];
+    if (op >= 0x5000 && op < 0x9000) {
+      const base = (op >> 3) & 7;
+      const index = op < 0x6000 ? (op >> 6) & 7 : -1;
+      // When both operands name one register, the CPU adds it twice.
+      inputs[base] += base === index ? data / 2 : data;
+    } else if (op >= 0x4400 && op !== 0x46c0) {
+      throw Error("Use a low-register ALU or register/immediate load/store instruction");
+    }
+    if (changed >= 0) inputs[changed] += 4;
+    return inputs;
+  }
+  async profileLoggedOpcode(profile, hex, stopped, sample, completed = new Set(), differential = false) {
     if (!/^[\da-f]{4}(?: [\da-f]{4})?$/i.test(hex))
       throw Error("Expected one Thumb halfword or a paired BL");
     const ops = hex.split(" ").map(word => parseInt(word, 16));
     if (ops.length === 2 && ((ops[0]&0xf800)!==0xf000 || (ops[1]&0xf800)!==0xf800))
       throw Error("Expected a paired Thumb BL");
-    const entry=0x3400, data=0x3500, size=0x280, fallthrough=0x3402+ops.length*2;
-    const {call,words,write,ref}=await this.#prepareTrace(profile,entry,true);
-    const loops=ref[1]-25*(ref[4]-2);
-    if(ref[0]!==2 || ![2,3].includes(ref[4]) || Math.abs(loops-29)>4)
-      throw Error("Unexpected calibration: "+ref);
+    if (differential) {
+      if (ops.length !== 1) throw Error("Expected one 16-bit Thumb instruction");
+      Loader.profileInputs(ops[0], -1);
+    }
+    const entry=0x3400, data=0x3500, size=differential?0x300:0x280, fallthrough=0x3402+ops.length*2;
+    const trace=await this.#prepareTrace(profile,entry,true);
+    const {call,words,write,ref}=trace;
+    let delay = (ref[1]-15)*4 + 1;
+    if (differential) {
+      const timing = await this.#withTraceMarker(profile, trace,
+        capture => this.#calibrateTraceTiming(trace, capture));
+      // Let the literal load and the instruction retire in the RAM loop.
+      delay = timing.zeroDelay - 48;
+    }
     const pack=values=>{
       const bytes=new Uint8Array(values.length*4), view=new DataView(bytes.buffer);
       values.forEach((value,i)=>view.setUint32(i*4,value));
@@ -494,8 +583,8 @@ class Loader {
       code.setUint32(12,inputs[7]);
       await write(entry,new Uint8Array(code.buffer));
       await write(data,pack(memory));
-      const c=await call(3,loops-14);
-      if(c[0]!==3 || ![2,3,4].includes(c[1]))throw Error("Invalid IRQ response: "+c);
+      const c=await call(3,delay >> 2,delay & 3);
+      if(c[0]!==3 || ![2,3].includes(c[1]))throw Error("Invalid FIQ response: "+c);
       if(c[1]===3)return {returned:true,r:null,pc:null,atFallthrough:false,after:await words(data,size/4)};
       const r=await words(0x4b6b0,17), pc=(r[15]-4)>>>0;
       return {returned:false,r,pc,atFallthrough:pc===fallthrough && !!(r[16]&32),
@@ -505,71 +594,120 @@ class Loader {
       for(let changed=-1;changed<8;changed++){
         if(stopped())return;
         if(completed.has(changed))continue;
-        const inputs=Array.from({length:8},(_,i)=>data+i*0x40+(i===changed?4:0));
-        const memory=Array.from({length:size/4},(_,i)=>0xa5010000+i);
-        await write(0x4ec4,pack(inputs.slice(0,7)));
-        this.report("Opcode " + hex + " · " + (changed < 0 ? "baseline" : "R" + changed) + " · NOP control");
+        const inputs=differential ? Loader.profileInputs(ops[0],changed,data) :
+          Array.from({length:8},(_,i)=>data+i*0x40+(i===changed?4:0));
+        const memory=Array.from({length:size/4},(_,i)=>differential ?
+          (0xa5017dc3 + Math.imul(i,0x79358b17))>>>0 : 0xa5010000+i);
+        await write(profile.symbols.romcall_r0,pack(inputs.slice(0,7)));
+        if (!differential) this.report("Opcode " + hex + " · " + (changed < 0 ? "baseline" : "R" + changed) + " · NOP control");
         const control=await capture(ops.map(()=>0x46c0),inputs,memory);
         if(stopped())return;
-        this.report("Opcode " + hex + " · " + (changed < 0 ? "baseline" : "R" + changed) + " · executing opcode");
+        if (!differential) this.report("Opcode " + hex + " · " + (changed < 0 ? "baseline" : "R" + changed) + " · executing opcode");
         const measured=await capture(ops,inputs,memory);
-        sample({changed,inputs,memory,data,fallthrough,control,measured});
+        sample({changed,inputs,memory,data,fallthrough,control,measured,delay});
         completed.add(changed);
       }
     });
   }
-  async traceFrom(profile, start, repeats, { stopped, onSample }) {
+  async traceFrom(profile, start, repeats, { stopped, onSample, onAttempt = () => {} }) {
     validateTraceStart(start, repeats);
     if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
       throw Error("Trace requires the UPP 1120 shell");
     // Start near entry, then try the longer window unless the caller stops.
     for (const short of [true, false]) {
       if (stopped()) return;
-      const { ref, call, words } = await this.#prepareTrace(profile, start, short);
-      const delta = short ? 2 : 788;
-      const loops = ref[1] - 25 * (ref[4] - delta);
-      if (ref[0] !== 2 || ![delta, delta + 1].includes(ref[4]) ||
-          Math.abs(loops - (short ? 29 : 19518)) > 4)
-        throw Error("Unexpected calibration: " + ref);
-      for (let delay = loops; delay > 0; delay--) {
-        for (let i = 0; i < repeats; i++) {
-          if (stopped()) return;
-          const c = await call(3, delay);
-          if (c[0] !== 3 || ![2, 3, 4].includes(c[1]))
-            throw Error("Capture failed: " + c);
-          const r = await words(0x4b6b0, 17);
-          // LR_irq names the resume instruction plus four, not the opcode.
-          const pc = (r[15] - 4) >>> 0;
-          if (onSample({ ref, delay, c, r, pc, delta }) === false) return;
+      const trace = await this.#prepareTrace(profile, start, short);
+      const { ref, call, words } = trace;
+      const timing = await this.#withTraceMarker(profile, trace,
+        capture => this.#calibrateTraceTiming(trace, capture));
+      const delta = ref[4];
+      let alternate;
+      const capture = async (delay, phase) => {
+        if (stopped()) return null;
+        const actualDelay = delay + (phase?.shift ?? 0);
+        const coarse = actualDelay >> 2, nops = actualDelay & 3;
+        const c = await call(3, coarse, nops, phase?.ref[4]);
+        if (c[0] !== 3 || ![2, 3].includes(c[1])) throw Error("Capture failed: " + c);
+        const r = await words(0x4b6b0, 17);
+        // LR_fiq names the resume instruction plus four, not the opcode.
+        const pc = (r[15] - 4) >>> 0;
+        const frame = { ref: phase?.ref ?? ref, delay, coarse, nops, c, r, pc, delta,
+          referenceInstructions: timing.zeroDelay - delay };
+        if (phase) frame.nopScan = { actualDelay, count: phase.ref[4] };
+        onAttempt(frame);
+        return frame;
+      };
+      const cache = new Map();
+      const probe = async delay => {
+        if (stopped()) return null;
+        if (!cache.has(delay)) cache.set(delay, await capture(delay));
+        return cache.get(delay);
+      };
+      const sameState = (a, b) => a.c[1] === b.c[1] && a.r.every((value, i) => value === b.r[i]);
+      let current = await probe(timing.zeroDelay);
+      while (current && !stopped()) {
+        if (onSample(current) === false) return;
+        let stable = true;
+        for (let i = 1; i < repeats; i++) {
+          const sample = await capture(current.delay);
+          if (!sample || onSample(sample) === false) return;
+          if (!sameState(current, sample)) stable = false;
         }
+        // Do not skip windows next to a non-repeatable capture.
+        const lastDelay = Math.max(4, current.delay - (stable ? 128 : 1));
+        if (lastDelay === current.delay) break;
+        const next = stable
+          ? await findTraceChange(current, lastDelay, probe, sameState)
+          : { before: current, after: await probe(lastDelay) };
+        if (!next?.after) break;
+        if (next.before !== current && onSample(next.before) === false) return;
+        const { before, after } = next;
+        if (!stopped() && after.pc === before.pc + 4 &&
+            before.c[1] === 2 && after.c[1] === 2 &&
+            (before.r[16] & 32) && (after.r[16] & 32)) {
+          // Calibrate once per window, only if a halfword is missing.
+          if (!alternate) {
+            alternate = [];
+            await this.#withTraceMarker(profile, trace, async marker => {
+              // The phase of a given count can change after a shell restart.
+              // Select complementary phases from this session's measurements.
+              const candidates = new Map();
+              for (const count of short ? [17, 18, 19, 20, 21, 22, 23, 24] :
+                                          [255, 254, 253, 252, 251, 250, 249, 248]) {
+                if (stopped()) return;
+                const ref = await call(2, 0, 0, count);
+                if (ref[1] < 20 || ref[1] >= 65536) throw Error("Invalid NOP scan reference");
+                const fine = await this.#calibrateTraceTiming({ref}, marker);
+                const phase = { ref, shift: fine.zeroDelay - timing.zeroDelay };
+                const residue = phase.shift & 3;
+                candidates.set(residue, phase);
+                const opposite = candidates.get(residue ^ 2);
+                if (opposite) {
+                  alternate.push(opposite, phase);
+                  break;
+                }
+              }
+              if (!alternate.length) alternate.push(...candidates.values());
+            });
+          }
+          const hits = await this.#scanNopGap(before, after, alternate, capture, stopped);
+          for (const hit of hits) if (onSample(hit) === false) return;
+        }
+        current = next.after;
+        for (const delay of cache.keys()) if (delay > current.delay) cache.delete(delay);
       }
     }
   }
   async markerTest(profile, runs, onSample) {
-    const { ref, call, words } = await this.#prepareTrace(profile, 0x3400, true, true);
-    if (ref[0] !== 2 || ![2, 3].includes(ref[4]))
-      throw Error("Unexpected short calibration: " + ref);
-    // Measured on 1120: one extra tick costs ~24.8 loops.
-    const delay = ref[1] - 25 * (ref[4] - 2) - 6;
-    if (delay < 20 || delay > 26)
-      throw Error("Unexpected calibrated delay: " + delay);
-    for (let i = 0; i < runs; i++) {
-      const c = await call(3, delay);
-      if (c[0] !== 3 || ![2, 4].includes(c[1]))
-        throw Error("Capture failed: " + c);
-      const r = await words(0x4b6b0, 17);
-      const k = (r[15] - 4 - 0x3400) / 2;
-      const ok =
-        Number.isInteger(k) &&
-        k >= 0 &&
-        k <= 192 &&
-        !!(r[16] & 32) &&
-        r[7] === 0x3401 &&
-        r
-          .slice(0, 7)
-          .every((x, j) => x === (k <= j ? 0 : k - ((k - 1 - j) % 7)));
-      if (onSample({ ref, delay, c, r, k, ok }) === false) break;
-    }
+    const trace = await this.#prepareTrace(profile, 0x3400, true);
+    return this.#withTraceMarker(profile, trace, async capture => {
+      const timing = await this.#calibrateTraceTiming(trace, capture);
+      for (let i = 0; i < runs; i++) {
+        const expected = 6 + i % 4;
+        const sample = await capture(timing.zeroDelay - expected);
+        if (onSample({ ...sample, ref: trace.ref, expected }) === false) break;
+      }
+    });
   }
   constructor(io, report) {
     this.io = io;
@@ -806,13 +944,27 @@ class Loader {
     await this.wait(true);
     return this.receive(replyLength);
   }
-  async calibrateTimer(entry, image, report, { runs = 0, onSample = () => {} } = {}) {
+  async calibrateTimer(entry, image, report, { runs = 0, onSample = () => {}, profile } = {}) {
     if (!Number.isInteger(runs) || runs < 0 || runs > 500)
       throw Error("Expected 0 to 500 jitter runs");
     if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia" ||
         !image.length || image.length > 4096 || !(entry & 1) ||
         entry < 0x4001 || entry - 1 >= 0x4000 + image.length)
       throw Error("Timer calibration requires the ASIC 2 BE profile on UPP 1120");
+    if (profile) {
+      if (profile.entryPoint !== entry) throw Error("Calibration profile entry mismatch");
+      const trace = await this.#prepareTrace(profile, 0x3400, true);
+      const toSample = ([, count, completed, status, units]) => ({ count, completed, status, units });
+      const reference = toSample(trace.ref);
+      for (let i = 0; i <= runs; i++) {
+        const sample = i === 0 ? reference : toSample(await trace.call(2));
+        if (!sample.count) throw Error("Missing reference count at run " + i);
+        if (onSample(sample, i) === false) return reference;
+      }
+      reference.timing = await this.#withTraceMarker(profile, trace,
+        capture => this.#calibrateTraceTiming(trace, capture));
+      return reference;
+    }
     const control = 0x2000, loadAddress = 0x4000;
     const write = async (address, bytes) => {
       const [ack] = await this.#shellRequest(0x32, address, [bytes.length >> 8, bytes.length & 255, ...bytes], 1);
@@ -828,27 +980,23 @@ class Loader {
       const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
       return Array.from({ length: 5 }, (_, i) => view.getUint32(i * 4));
     };
-    report("Checking Timer Trace RAM ranges");
-    for (const [address, length] of [[0x20, 28], [0x7e0, 32], [0xfe0, 32], [control, 20],
+    for (const [address, length] of [[0x20, 32], [0x7e0, 32], [0xfe0, 32], [control, 20],
       [loadAddress, image.length], [0x4b5a0, 0x158]])
       await this.readShell(address, length);
-    report("Uploading and verifying Timer Trace RAM image");
     for (let i = 0; i < image.length; i += 256)
       await write(loadAddress + i, image.subarray(i, i + 256));
     const uploaded = await this.readShell(loadAddress, image.length);
     if (uploaded.length !== image.length || !uploaded.every((byte, i) => byte === image[i]))
       throw Error("Timer Trace RAM readback did not match the image");
-    report("Installing Timer Trace interrupt handler");
     const [init, ok] = await execute(1);
     if (init !== 1 || ok !== 1)
       throw Error("Timer Trace initialization did not set its success flag");
-    report("Measuring timer reference on the phone");
     let reference;
     for (let i = 0; i <= runs; i++) {
-      const [command, count, phase, timer, delta] = await execute(2);
-      if (command !== 2 || !count || !delta)
+      const [command, count, completed, status, units] = await execute(2);
+      if (command !== 2 || !count || units !== 16 || completed !== units || !(status & 0x800))
         throw Error("Timer Trace did not produce a calibration sample at run " + i);
-      const sample = { count, phase, timer, delta };
+      const sample = { count, completed, status, units };
       if (!i) reference = sample;
       if (onSample(sample, i) === false) break;
     }
@@ -942,4 +1090,4 @@ function parseTrace(buffer) {
   return { little, delay: word(4), rows };
 }
 if (typeof module !== "undefined")
-  module.exports = { parseFIA, parseConfig, parseTrace, Loader, traceEdges, validateTraceStart };
+  module.exports = { parseFIA, parseConfig, parseTrace, Loader, traceEdges, validateTraceStart, findTraceChange };

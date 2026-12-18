@@ -66,13 +66,13 @@ const instructionProfile = (() => {
     return valid>1 && candidates.length===1 ? candidates[0] : [...types][0];
   }
 
-  function traceCandidates(before, after) {
+  function traceCandidates(before, after, registersOnly = false) {
     const changed=before.slice(0,15).flatMap((value,i)=>value===after[i]?[]:[i]);
     const from=before[15], to=after[15];
     const flags=before[16]>>>28, nextFlags=after[16]>>>28;
     const candidates=new Set();
-    if((before[16]&0x0fffffff)!==(after[16]&0x0fffffff))return candidates;
-    if(to!==((from+2)>>>0)){
+    if(!registersOnly && (before[16]&0x0fffffff)!==(after[16]&0x0fffffff))return candidates;
+    if(!registersOnly && to!==((from+2)>>>0)){
       const offset=(to-from-4)|0;
       if(!changed.length && flags===nextFlags && offset>=-2048 && offset<=2046)
         candidates.add(offset>=-256 && offset<=254?"B / conditional branch":"B");
@@ -89,7 +89,7 @@ const instructionProfile = (() => {
     for(const d of destinations){
       const value=after[d], dest="R"+d;
       const add=(text,result,f)=>{
-        if((result>>>0)===value && f===nextFlags)candidates.add(text);
+        if((result>>>0)===value && (registersOnly || f===nextFlags))candidates.add(text);
       };
       if(value<=255)add("MOVS "+dest+", #"+value,value,nz(value)+(flags&3));
       for(let i=0;i<8;i++){
@@ -109,13 +109,13 @@ const instructionProfile = (() => {
         for(const [name,op] of Object.entries(ops)){
           if(name==="ADD" || name==="SUB")continue;
           const result=op(before[d],a)>>>0;
-          if(name==="MUL" && (nextFlags&13)===nz(result)+(flags&1) &&
+          if(name==="MUL" && (registersOnly || (nextFlags&13)===nz(result)+(flags&1)) &&
               result===value)candidates.add("MULS "+dest+", R"+i);
           if(name!=="MUL")add(name+"S "+dest+", R"+i,result,nz(result)+(flags&3));
         }
       }
     }
-    if(!changed.length){
+    if(!changed.length && !registersOnly){
       for(let i=0;i<8;i++)for(let j=0;j<8;j++){
         const a=before[i], b=before[j], operands=" R"+i+", R"+j;
         if(cmpFlags(a,b)===nextFlags)candidates.add("CMP"+operands);
@@ -125,10 +125,10 @@ const instructionProfile = (() => {
     }
     return candidates;
   }
-  function analyzeTrace(pairs) {
+  function analyzeTrace(pairs, { registersOnly = false } = {}) {
     const groups=new Map();
     for(const {before,after} of pairs){
-      const from=before[15], matches=traceCandidates(before,after);
+      const from=before[15], matches=traceCandidates(before,after,registersOnly);
       if(!groups.has(from))groups.set(from,{from,count:0,changed:new Set(),matches});
       const group=groups.get(from);
       group.count++;
@@ -138,7 +138,8 @@ const instructionProfile = (() => {
     const to=pairs[0]?.after[15]; // All pairs for this resume row share the same destination.
     return [...groups.values()].map(({from,count,changed,matches})=>({
       from,count,changed:[...changed].sort((a,b)=>a-b),
-      candidates:changed.size || to!==((from+2)>>>0)?[...matches]:[]
+      candidates:(registersOnly ? changed.some(i=>i<15) : changed.size || to!==((from+2)>>>0))
+        ? [...matches] : []
     }));
   }
 
@@ -189,6 +190,61 @@ const instructionProfile = (() => {
     return new Set(valid.map(f=>f.flags)).size===16 && matches.length===1
       ? matches[0]+" 0x"+(target>>>0).toString(16).toUpperCase() : "branch candidate";
   }
-  return {analyze,label,decode,branchLabel,analyzeTrace};
+  function differentialProfile(frames) {
+    const valid = frames.filter(f => f.control.atFallthrough && f.measured.atFallthrough &&
+      f.inputs.every((v,i) => f.control.r[i] === v) &&
+      f.memory.every((v,i) => f.control.after[i] === v) &&
+      (f.control.r[16] & f.measured.r[16] & 32));
+    const pairs = valid.map(f => ({
+      before: [...f.control.r.slice(0,15), f.fallthrough-2, f.control.r[16]],
+      after: [...f.measured.r.slice(0,15), f.measured.pc, f.measured.r[16]]
+    }));
+    const writes = valid.some(f => f.memory.some((v,i) => f.measured.after[i] !== v));
+    const candidates = new Set(writes ? [] : analyzeTrace(pairs)[0]?.candidates);
+    const accesses = [];
+    if (new Set(valid.map(f => f.changed)).size !== 9)
+      return {valid:valid.length, candidates:[], accesses};
+
+    // Test effective addresses independently of the supplied encoding.
+    // UPP 1120 stores the scratch words in big-endian byte order.
+    const views = valid.map(f => {
+      const bytes = new DataView(new ArrayBuffer(f.memory.length * 4));
+      f.memory.forEach((v,i) => bytes.setUint32(i*4,v));
+      return bytes;
+    });
+    for (const width of [1,2,4]) {
+      const suffix = width === 4 ? "" : width === 2 ? "H" : "B";
+      for (let base=0; base<8; base++) {
+        for (let offset=0; offset<40; offset++) {
+          const indexed = offset < 8, imm = (offset-8)*width;
+          const offsets = valid.map(f => f.inputs[base] + (indexed ? f.inputs[offset] : imm) - f.data);
+          if (offsets.some(n => n < 0 || n + width > views[0].byteLength || n % width)) continue;
+          const operand = "[R"+base+", "+(indexed ? "R"+offset : "#"+imm)+"]";
+          for (let reg=0; reg<8; reg++) {
+            for (const signed of !writes && indexed && width<4 ? [false,true] : [false]) {
+              const matches = valid.every((f,i) => {
+                const pos = offsets[i], bytes = views[i];
+                if (f.control.r[16] !== f.measured.r[16] ||
+                    f.inputs.some((v,j) => (writes || reg!==j) && f.measured.r[j]!==v)) return false;
+                if (!writes) {
+                  const read = bytes[(signed ? "getInt" : "getUint") + width*8](pos);
+                  return (read>>>0) === f.measured.r[reg];
+                }
+                const expected = new DataView(bytes.buffer.slice(0));
+                expected["setUint"+width*8](pos,f.inputs[reg]);
+                return f.measured.after.every((v,j) => v===expected.getUint32(j*4));
+              });
+              if (!matches) continue;
+              const label = (writes ? "STR" : signed ? "LDRS" : "LDR")+suffix+" R"+reg+", "+operand;
+              candidates.add(label);
+              accesses.push({label, offsets, width, writes});
+            }
+          }
+        }
+      }
+    }
+    return {valid:valid.length, candidates:[...candidates], accesses};
+  }
+  return {analyze,label,decode,branchLabel,analyzeTrace,differentialProfile};
 })();
 if(typeof module!=="undefined")module.exports=instructionProfile;

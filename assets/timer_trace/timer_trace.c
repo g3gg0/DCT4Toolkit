@@ -4,8 +4,6 @@
 #include "base.h"
 #include "lcd.h"
 
-
-
 #define INT_COUNT			(*freeram)
 #define STATE				(*state)
 #define SAVED				(*saved)
@@ -22,7 +20,6 @@
 #define B(x)				(storage[x])
 #define BPSR				(B(0x10))
 
-
 u32 CONTROL_MEMORY_BASE = 0x00002000;
 
 u32 *freeram;
@@ -36,15 +33,41 @@ u32 *config;
 u32 cpy_area;
 u32 buffer;
 
-
 u32 irq_stack_addr;
-u32 ctsi_base_addr;
-u32 timer_base_addr;
+u32 calib_value;
+u32 spi_count;
 
+#define H(a) (*(volatile unsigned short *)(a))
+#define W(a) (*(volatile u32 *)(a))
+#define CTSI 0x06010000
+#define SPI  0x06010400
+#define DMA  0x06100020
+#define REQ  (CTSI + 0x10c)
+#define DONE 0x0800
 
-u32 calib_value = 0;
-u32 calib_systimer_diff = 0;
-u32 calib_systimer = 0;
+/* The same start sequence precedes calibration and capture. The first
+ * CPU halfword clocks the dummy stream; DMA1 supplies subsequent bytes. */
+void spi_start(void)
+{
+    H(CTSI+8) = DONE;
+    H(DMA+4) = 0;
+    H(DMA) = 2;
+    H(REQ) = 0x8000;
+    H(REQ) = 0;
+    W(DMA+8) = SPI+0x1c;
+    W(DMA+12) = buffer;
+    H(DMA+4) = spi_count;
+    H(DMA) = 0x0259;
+    H(REQ) = 0x8000;
+    H(REQ) = 0x8200;
+    H(REQ) = 0x0200;
+    H(CTSI+0xb8) = DONE;
+    H(CTSI+0x28) = 1;
+    H(CTSI+0x28) = 4;
+    STATE = 1;
+    H(CTSI+10) = DONE;
+    H(SPI+0x1c) = 0;
+}
 
 /* the address to trace and the registers before startup */
 u32 romcall_addr = 0x0080020F;
@@ -57,8 +80,7 @@ u32 romcall_r5   = 0;
 u32 romcall_r6   = 0;
 u32 romcall_r7   = 0;
 
-
-static __inline void 
+static __inline void
 timer_int_restorestate ( )
 {
 	int i = 0;
@@ -69,7 +91,7 @@ timer_int_restorestate ( )
 	CPSR = SPSR;
 }
 
-static __inline void 
+static __inline void
 timer_int_savestate ( )
 {
 	int i = 0;
@@ -80,7 +102,7 @@ timer_int_savestate ( )
 	SPSR = CPSR;
 }
 
-static __inline void 
+static __inline void
 timer_int_backup ( )
 {
 	int i = 0;
@@ -91,7 +113,7 @@ timer_int_backup ( )
 	BPSR = CPSR;
 }
 
-void 
+void
 timer_int_reg_mod ( )
 {
 	/* here check and modify the saved registers */
@@ -101,10 +123,10 @@ timer_int_reg_mod ( )
 	{
 		/* the timer calibration routine requested signal */
 		timer_int_backup ();
-		calib_value = R(5);
-		calib_systimer_diff = calib_systimer;
-		
-		R(5) = 0x80000000;
+		calib_value = 65536 - R(5);
+
+		R(5) = 1;
+		return;
 	}
 
 	if ( R(6) == 0xDEADBABE )
@@ -118,7 +140,7 @@ timer_int_reg_mod ( )
 	{
 		/* trigger condition, restore CPU state */
 		timer_int_backup ();
-		
+
 		/* copy buffer to saved area */
 		/*
 		memcpy_8 ( cpy_area, buffer, 0x29C );
@@ -130,19 +152,17 @@ timer_int_reg_mod ( )
 		/* tell controller where the registers are */
 		if ( R(6) == 0xC01DFACE )
 			config[1] = 3; // set info "overrun"
-		else if ( calib_systimer != calib_systimer_diff )
-			config[1] = 4; // set info "timer jitter"
 		else
 			config[1] = 2; // set info "captured"
-			
+
 		i = 5;
-		
+
 		config[i++] = storage;
 		config[i++] = 17*4;
 
 		config[i++] = cpy_area;
 		config[i++] = 0x100;
-		
+
 		/*
 		config[i++] = cpy_area;
 		config[i++] = 0x29C;
@@ -152,75 +172,34 @@ timer_int_reg_mod ( )
 
 		config[i++] = 0;
 		config[i++] = 0;
-			
+
 		timer_int_restorestate ();
 		R(5) = 0;
 	}
 }
 
-/* this is the ARM FIQ/IRQ handler */
-void
-arm_irq_handler ( )
+/* FIQ uses banked R8-R14. Save/restore the interrupted user bank via ^. */
+extern char spi_vector[];
+void arm_fiq_handler(void)
 {
-	asm volatile ( 
-		/* jumping in ARM code is still buggy :( */
-		".code 32;"
-		"ldr     r13, .irq_stack;"
-		"ldr     r13, [r13, #0];"
-		"stmfd   SP!, {r0-r1, lr};"    // SP-3
-		
-		"adr     R0, .switch_thumb_here+1;"
-		"bx	     R0;"
-
-		/* after saving regs to stack, DISABLED (check if timer int occured) */
-		".code 16;"
-		".switch_thumb_here:;"
-
-		/* if so, check if we should "sample" the registers */
-		"ldr     R0, .ctsi_base;"
-		"ldr     R0, [R0, #0];"
-		"add     R0, R0, #0xFF;"
-		"add     R0, R0, #0x01;"
-		"ldrh    R1, [R0, #0x16];"
-		"ldrh    R0, [R0, #0x18];"
-		"cmp     R0, R1;"
-		"bne     .no_timer_int_occured;"
-		
-		/* save timer values to config[2] and config[3] for debugging reasons */
-		"push    {R2-R4};"
-		"ldr     R0, .ctsi_base;"
-		"ldr     R0, [R0, #0];"
-		"add     R0, R0, #0xFF;"
-		"add     R0, R0, #0x01;"
-		"ldrh    R2, [R0, #0x12];"
-		"ldrh    R3, [R0, #0x16];"
-		
-		"ldr     R0, .config;"
-		"ldr     R0, [R0];"
-		"str     R2, [R0, #0x08];"
-		"str     R3, [R0, #0x0C];"
-		
-		/* calc difference of timer1 and save to config[4]*/
-		"ldr     r3, .ctsi_base;"
-		"ldr     r3, [R3, #0];"
-		"ldrh    r2, [r3, #0x38];"
-		"ldrh    r4, [r3, #0x3A];"
-		"lsl     r2, r2, #0x04;"
-		"orr     r2, r2, r4;"
-		"ldr     r0, .systimer_val;"
-		"ldr     r3, [r0];"
-		"sub     r4, r2, r3;"
-		"str     r4, [r0];"
-
-		"pop     {R2-R4};"
-		
-		
-		"ldr     R0, .freeram;"
+    asm volatile (
+        ".align 2; .code 32; .global spi_vector; spi_vector:;"
+        "ldr sp, .irq_stack; ldr sp, [sp];"
+        "stmfd sp!, {r0-r1,lr};"
+        "ldr r8, .controller; mov r9, #0x800;"
+        "ldrh r10, [r8,#0xb8];"
+        "strh r9, [r8,#8]; strh r9, [r8,#0xb8];"
+        "mov r9,#4; strh r9,[r8,#0x28];"
+        "tst r10,#0x800; beq back_to_arm;"
+        "ldr r11,.channel; ldrh r12,[r11,#6];"
+        "ldr r0,.config; ldr r0,[r0];"
+        "str r12,[r0,#8]; str r10,[r0,#12];"
+        "adr r0,.sample+1; bx r0; .code 16; .sample:;"
+        "ldr     R0, .freeram;"
 		"ldr     R0, [R0];"
 		"ldr     R1, [R0, #4];"
 		"cmp     R1, #1;"             // start sample condition
 		"bne     .no_timer_int_occured;"
-		
 
 		/* if we should sample, set the sample trigger value to 2, so we do that just once */
 		"mov     R1, #2;"             // already sampled condition
@@ -246,7 +225,6 @@ arm_irq_handler ( )
 		"mrs     R4, SPSR;"
 		"add     R0, R1, #0x40;"
 		"stmia   R0, { R4 };"        //          then save original CPSR
-
 
 		"adr     R0, .do_modding_stuff+1;"
 		"bx	     R0;"
@@ -280,7 +258,7 @@ arm_irq_handler ( )
 		"stmfd   SP!, { R0-R1, R2 };"    // SP-3   and immediately push them on stack again
 		"add     R0, R3, #0x08;"         //            the start of our registers R2-R15
 		"ldmia   R0, { R2-R14 }^;"       // get them
-		
+
 		"adr     R0, .no_timer_int_occured+1;"
 		"bx	     R0;"
 
@@ -292,14 +270,6 @@ arm_irq_handler ( )
 
 		".code 32;"
 		"back_to_arm:;"
-		
-		/* acknowledge timer interrupt in any case */
-		"ldr     r0, .ctsi_base;"
-		"ldr     r0, [r0, #0];"
-		"add     r0, r0, #0xff;"
-		"add     r0, r0, #0x01;"
-		"mov     r1, #0x80;"
-		"strh    r1, [r0];"
 
 		"ldmfd   SP!, {R0-R1, LR};"      // get "original" R0 R1 and LR
 		"subs    pc, lr, #4;"
@@ -312,111 +282,37 @@ arm_irq_handler ( )
 		".registers:;"
 		"	.word registers;"
 
-
 		".irq_stack:;"
 		"	.word irq_stack_addr;"
-		".ctsi_base:;"
-		"	.word ctsi_base_addr;"
-		);
+		".controller: .word 0x06010000;"
+        ".channel: .word 0x06100020;"
+        ".code 16;"
+    );
 }
 
-
-/*
- * Timing improvement ideas:
- * Use a test target with two successive instructions that set distinct
- * register markers. Sweep the delay near the calibrated count and repeat
- * each candidate. Choose the middle of a repeatable first-marker-only
- * window. Report when there is no stable window. If one loop iteration
- * is too coarse, try shorter delay increments and measure again.
- *
- * Reject timer-delta outliers separately. Check the markers, saved CPSR
- * and saved PC with the IRQ return-address offset accounted for before
- * accepting a sample as a single step.
- */
-void 
-timing_step ( unsigned int delay )
+/* First completion saves a return point. The second captures the sample. */
+void timing_step(unsigned int loops, unsigned int nops)
 {
-	asm volatile ( 
-		".code 16;"
-
-		"push   { r0-r7, lr };"
-		"mov    r5, %0;"
-		"ldr    r0, .state;"
-		"ldr    r0, [r0];"
-		"ldr    r1, .timer_base;"
-		"ldr    r1, [r1, #0];"
-		"mov    r3, #0;"
-		"mov    r4, #1;"
-		"mov    r6, #0;"
-		"mov    r7, #0;"
-		
-		/*       start saving the current state     */
-		
-		/* wait until timer advances */
-		"timing_step_savestate_wait:;"
-		"ldrh   r3, [r1, #0x12];"
-		"cmp    r3, #0x00;"
-		"bne    timing_step_savestate_wait;"
-		
-		/* then set trigger time */
-		"ldrh   r3, [r1, #0x16];"
-		"add    r3, r3, #1;"
-		"strh   r3, [r1, #0x18];"
-		
-		/* request state save */
-		"ldr    r6, .savestate;"
-		"str    r4, [r0, #0];"
-		
-		/* and wait for timer int that saves our state */
-		"timing_step_savestate:;"
-		"cmp    r6, #0;"
-		"bne    timing_step_savestate;"
-		
-		/* if we got 'restored' (R5 == 0), then immediately quit */
-		"cmp    r5, #0;"
-		"beq    timing_step_quit;"
-		
-		/* else signal to ignore next interrupt (normally not needed... but cleaner) */
-		"ldr    r6, .skiprestore;"
-		
-		
-		/*       now prepare stepping     */
-		
-		
-		/* wait until timer advances */
-		"timing_step_wait:;"
-		"ldrh   r3, [r1, #0x12];"
-		"cmp    r3, #0x00;"
-		"bne    timing_step_wait;"
-		
-		/* let the handler know that timing is active */
-		"str    r4, [r0, #0];"
-		
-		/* load register for timer 1 */
-		"ldr    r0, .systimer_val;"
-		"sub    r3, r1, #0x01;"
-		"sub    r3, #0xff;"
-
-		/* no more ignore next interrupt (R6 used as timer base now, not some magic number anymore) */
-		"ldr    r6, .timer_base;"
-		"ldr    r6, [r6, #0];"
-		
-		/* then set trigger time */
-		"ldrh   r4, [r6, #0x16];"
-		"add    r4, r4, #0x04;"
-		"strh   r4, [r6, #0x18];"
-		
-		"ldrh   r2, [r3, #0x38];"
-		"ldrh   r4, [r3, #0x3A];"
-		"lsl    r2, r2, #0x04;"
-		"orr    r2, r2, r4;"
-		"str    r2, [r0];"
-		
-		/* since we have many cpu cycles per tick, first burn <delay>*8? cycles */
-		"timing_step_loop:"
+    register unsigned int loop_arg asm("r0") = loops;
+    register unsigned int nop_arg asm("r1") = nops;
+    asm volatile (
+        "push {r0-r7,lr}; mov r5,%0; mov r4,%1;"
+        "ldr r6,.savestate; bl spi_start;"
+        "mov r7,#1; lsl r7,r7,#16;"
+        "timing_step_savestate:;"
+        "cmp r6,#0; beq saved_ok;"
+        "sub r7,r7,#1; bne timing_step_savestate; b timing_step_quit;"
+        "saved_ok: cmp r5,#0; beq timing_step_quit;"
+        /* Preselect a Thumb entry point before kicking SPI. Every phase
+         * takes the same branch; only the number of NOPs varies. */
+        "ldr r7,.fine_target; lsl r4,r4,#1; sub r7,r7,r4;"
+        "mov r6,#0; bl spi_start; bx r7;"
+        "nop; nop; nop;"
+        ".fine_done:;"
+        "timing_step_loop:"
 		"sub    r5, r5, #1;"
 		"bne    timing_step_loop;"
-		
+
 		/* then call the ROM handler we want to debug */
 		"ldr    r0, .romcall_r0;"
 		"ldr    r0, [r0];"
@@ -434,80 +330,36 @@ timing_step ( unsigned int delay )
 		"ldr    r6, [r6];"
 		"ldr    r7, .romcall;"
 		"ldr    r7, [r7];"
-	
-	
+
 		"bl     bx_r7;"
-		
+
 		/* endless loop until the timer triggers */
 		"ldr    r6, .overrun;"
 		"timing_step_lock:"
 		"b      timing_step_lock;"
-		
-		
+
 		"timing_step_quit:;"
 		/* clear saved state register */
 		"ldr    r0, .state;"
 		"ldr    r0, [r0];"
-		"add    r0, r0, #0x08;"
+		"add    r0, r0, #0x04;"
 		"mov    r1, #0x00;"
 		"str    r1, [r0, #0];"
-		
+
 		"pop    { r0-r7, pc };"
-		
-				
-	::"r" ( delay ) );
+
+	::"r" ( loop_arg ), "r" ( nop_arg ) );
 
 }
 
-/*
- * The ADD/BPL loop and the register loads here differ from the SUB/BNE
- * loop and post-loop register loads in timing_step. Treat the captured
- * loop count as a starting point for the sweep, not a duration in cycles.
- * For a closer calibration, use the same timer setup, loop, register
- * loads and branch as the measurement path, with a known test target.
- * Keep the system-timer delta as a separate measurement.
- */
-void 
-timing_calib ( )
+/* Match the SUB/BNE loop; a missing FIQ exhausts the bounded count. */
+void timing_calib(void)
 {
-	asm volatile ( 
-		".code 16;"
-		
-		"push   { r0-r7, lr };"
-		"mov    r5, #0;"
-		"ldr    r0, .state;"
-		"ldr    r0, [r0];"
-		"str    r5, [r0, #0];"
-		"ldr    r1, .timer_base;"
-		"ldr    r1, [r1, #0];"
-		"sub    r3, r1, #0x01;"
-		"sub    r3, #0xff;"
-		"mov    r6, #0;"
-		"mov    r7, #0;"
-		"mov    r4, #1;"
-		
-		/* wait until timer advances */
-		"timing_calib_wait:;"
-		"ldrh   r6, [r1, #0x12];"
-		"cmp    r6, #0x00;"
-		"bne    timing_calib_wait;"
-		
-		/* then set trigger values */
-		"ldr    r6, .signalvalue;"
-		"str    r4, [r0, #0];"
-		"ldr    r0, .systimer_val;"
-		
-		"ldrh   r2, [r1, #0x16];"
-		"add    r2, r2, #0x04;"
-		"strh   r2, [r1, #0x18];"
-		
-		"ldrh   r2, [r3, #0x38];"
-		"ldrh   r4, [r3, #0x3A];"
-		"lsl    r2, r2, #0x04;"
-		"orr    r2, r2, r4;"
-		"str    r2, [r0];"
-		
-		/* load registers so we have this delay also calibrate */
+    asm volatile (
+        "push {r0-r7,lr};"
+        "mov r5,#1; lsl r5,r5,#16;"
+        "ldr r6,.signalvalue; bl spi_start;"
+        /* load registers so we have this delay also calibrate */
 		"ldr    r0, .romcall_r0;"
 		"ldr    r0, [r0];"
 		"ldr    r1, .romcall_r1;"
@@ -524,31 +376,19 @@ timing_calib ( )
 		"ldr    r4, [r4];"
 		"ldr    r7, .romcall;"
 		"ldr    r7, [r7];"
-		
-		/* count up until int handler will set R5 to a negative value */
-		"timing_calib_loop:"
-		"add    r5, r5, #1;"
-		"bpl    timing_calib_loop;"
-		
-		"pop    { r0-r7, pc };"
-		
-		
-		".align 4;"
-		".systimer_val:;"
-		"	.word calib_systimer;"
+
+		"timing_calib_loop: sub r5,r5,#1; bne timing_calib_loop;"
+        "pop {r0-r7,pc};"
+        ".align 4;"
+        ".fine_target: .word .fine_done+1;"
 		".signalvalue:;"
 		"	.word 0xDEADBEEF;"
 		".savestate:;"
 		"	.word 0xDEADBABE;"
-		".skiprestore:;"
-		"	.word 0xBABEFACE;"
 		".overrun:;"
 		"	.word 0xC01DFACE;"
 		".state:;"
 		"	.word state;"
-		".timer_base:;"
-		"	.word timer_base_addr;"
-
 		".romcall:;"
 		"	.word romcall_addr;"
 		".romcall_r0:;"
@@ -567,61 +407,43 @@ timing_calib ( )
 		"	.word romcall_r6;"
 		".romcall_r7:;"
 		"	.word romcall_r7;"
-		
+
 	 );
 
 }
 
-
-int 
-int_enable_timer ()
+/* Change only the interrupt masks while executing a measurement. */
+static unsigned masks(unsigned value)
 {
-	/* activate interrupt controller */
-	strh ( CTSI_BASE + 0x0024, 0x0010 ); // disable IRQs
-	strh ( CTSI_BASE + 0x0024, 0x0001 ); // generally enable IRQs
-	strh ( CTSI_BASE + 0x0024, 0x0004 ); // activate IRQs
-	
-	/* just enable Timer 2 */
-	strh ( CTSI_BASE + 0x0012, 0x0080 ); // Enable Timer IRQ
-	
-	return 0;
+    unsigned old;
+    asm volatile (
+        ".align 2; bx pc; nop; .code 32;"
+        "mrs %0,cpsr; bic r2,%0,#0xc0; and r3,%1,#0xc0;"
+        "orr r2,r2,r3; msr cpsr_c,r2;"
+        "adr r2,1f+1; bx r2; .code 16; 1:;"
+        : "=&r"(old) : "r"(value) : "r2","r3","memory");
+    return old;
 }
-
-int
-timer_prepare ( )
-{
-	u32 value = 0;
-	
-	strh ( CTSI_BASE + 0x0114, 0xFF );
-	value = ldrh ( CTSI_BASE + 0x0116 );
-	value += 0x0010;
-	strh ( CTSI_BASE + 0x0118, value );
-	
-	return 0;
-}
-
-
 
 // this one must set up stack before it changes ARM mode
 int
 main ( )
 {
-	
+
 	// use our own stack to make sure we have enough
 	u32 old_stack = get_stack ();
 	arm_mode_set ( 0x1F );
 	set_stack ( OWN_STACK );
 
 	code_main ( );
-	
+
 	// restore old stack pointer
 	set_stack ( old_stack );
 
 	return 1;
 }
 
-
-int 
+int
 code_main (  )
 {
 	freeram    = RAM_BASE + 0x0004B5A0;
@@ -630,85 +452,71 @@ code_main (  )
 
 	registers  = RAM_BASE + 0x0004B5B0;
 	storage    = RAM_BASE + 0x0004B6B0;
-	
+
 	config     = CONTROL_MEMORY_BASE;
 	cpy_area   = CONTROL_MEMORY_BASE + 0x00001000;
 	buffer     = CONTROL_MEMORY_BASE + 0x00001800;
 	/* at +0x2000 this code will start */
-	
-	irq_stack_addr = IRQ_STACK;
-	ctsi_base_addr = CTSI_BASE;
-	timer_base_addr = CTSI_BASE + 0x0100;
-	
-	switch ( config[0] )
-	{
-	
-		/* command 1 - say hello */
-		case 1:
-			arm_int_disable ( );
-			
-			intvec_init ( arm_irq_handler );
-			int_init ( );
-			int_enable_timer ( );
-			cbus_unlock ( );
-			
-			timer_prepare ( );
-			arm_int_enable ( );
 
-			/* overclock little ;) */
-			mcupll_set ( 3, 0 );
-			
-			config[1] = 1; // set "ok" flag
-			break;
-			
-			
-		/* command 2 - calibrate */
-		case 2:
-			/* clock down a little bit */
-			mcupll_set ( 0, 3 );
-			
-			timing_calib ( );
-			
-			/* overclock little ;) */
-			mcupll_set ( 3, 0 );
-			
-			config[1] = calib_value;
-			config[4] = calib_systimer_diff;
-			break;
-		
-		
-		/* command 3 - execute code */
-		case 3:
-			/* clear buffers */
-			//memset_32 ( 0x00005000, 0xffffffff, 0x29C/4 );
-			memset_32 ( buffer, 0, 0x29C/4 );
-			
-			/* clock down a little bit */
-			mcupll_set ( 0, 3 );
-			
-			config[1] = 1;
-			calib_value = config[2];
-			
-			// try a few times
-			{
-				int loops = 50;
-				
-				// when int handler said that timer1 difference was not as expected, retry
-				while ( loops-- && (config[1] != 0x02) )
-					timing_step ( calib_value );
-			}
-			config[4] = calib_systimer;
-			
-			/* overclock little ;) */
-			mcupll_set ( 3, 0 );
-			break;
-		
-		
-		/* unknown command */
-		default:
-			config[1] = 0xFF; // set error flag
-			break;
-	}
-	
-	return 0;
+	irq_stack_addr = IRQ_STACK;
+	{
+        unsigned cmd = config[0], delay = config[4];
+        unsigned loops = delay & 0xffff, nops = delay >> 16;
+        unsigned old, vector, clock, mode, divider, ctrl, request, count, io, mem;
+        config[1] = 0;
+        if (!ASIC2_DEVICE || cmd < 1 || cmd > 3) return 0;
+        if (cmd == 1) {
+            config[1] = 1;
+            return 0;
+        }
+        spi_count = config[3] ? config[3] : 16;
+        if (spi_count < 4 || spi_count > 256 || (cmd == 3 && (!loops || nops > 3))) return 0;
+        old = masks(0xc0);
+        ctrl = H(DMA);
+        request = H(REQ);
+        if ((ctrl & 1) || (request & 0x7fff) || H(CTSI+8) != 0xffff ||
+            H(CTSI+12) != 0xffff || H(CTSI+0x28) != 2) {
+            masks(old);
+            return 0;
+        }
+        vector = W(0x3c);
+        clock = H(CTSI+0x34);
+        mode = H(SPI+0x2c);
+        divider = H(SPI+0x2e);
+        count = H(DMA+4);
+        io = W(DMA+8);
+        mem = W(DMA+12);
+        W(0x3c) = (u32)spi_vector;
+        H(CTSI+0x34) = 3;
+        H(SPI+0x2e) = 9;
+        H(SPI+0x2c) = 0x1000;
+        SAVED = STATE = calib_value = 0;
+        config[2] = config[3] = 0;
+        config[4] = spi_count;
+        memset_32((u32 *)buffer, 0, 0x29c/4);
+        if ((H(SPI+0x2a) & 1) && W(0x3c) == (u32)spi_vector) {
+            masks(0x80);
+            if (cmd == 2) {
+                timing_calib();
+                config[1] = calib_value;
+            } else timing_step(loops, nops);
+            masks(0xc0);
+        }
+        H(CTSI+8) = DONE;
+        H(CTSI+0x28) = 2;
+        H(DMA) = 2;
+        H(REQ) = 0x8000;
+        H(REQ) = request;
+        W(DMA+8) = io;
+        W(DMA+12) = mem;
+        H(DMA+4) = count;
+        H(DMA) = ctrl;
+        H(CTSI+0xb8) = DONE;
+        W(0x3c) = vector;
+        H(SPI+0x2c) = mode;
+        H(SPI+0x2e) = divider;
+        H(CTSI+0x36) = (~clock) & 3;
+        masks(old);
+    }
+    return 0;
 }

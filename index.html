@@ -600,8 +600,8 @@
               <div id="calibMeasurements" hidden>
                 <table aria-label="Timer calibration samples">
                   <thead><tr>
-                    <th>Run</th><th>Loops</th><th>Timer1 Δ (ticks)</th>
-                    <th>IRQ phase</th><th>IRQ timer</th><th>Status</th>
+                    <th>Run</th><th>Loops</th><th>Δ loops</th>
+                    <th>Completed</th><th>FIQ flags</th><th>Status</th>
                   </tr></thead>
                   <tbody id="calibRows"></tbody>
                 </table>
@@ -611,7 +611,7 @@
               <h2>2 · Opcode trace<span>UPP 1120 · Thumb</span></h2>
               <div class="toolbar">
                 <label>Start (hex) <input id="opStart" size="10" placeholder="00003400" /></label>
-                <label>Runs / delay <input id="opRuns" type="number" min="1" max="100" value="12" /></label>
+                <label>Runs / change <input id="opRuns" type="number" min="1" max="100" value="12" /></label>
                 <button id="opGo" class="primary" data-icon="play" disabled>Start</button>
                 <button id="opStop" disabled>Stop</button>
                 <button id="opSave" disabled>Save frames</button>
@@ -625,8 +625,21 @@
                 <button id="profExport" disabled hidden>Save profile</button>
               </div>
               <small>Replays from Start and groups adjacent observed resume PCs into blocks, including jump destinations. Gaps are not filled in. RAM and peripheral changes persist between runs.</small>
-              <small>Analyze suggests instructions from register changes between separate replays, without reading target bytes.</small>
+              <small>▶ measures supported instructions from test RAM or shows captured effects if opcode bytes are unknown.</small>
               <p id="opStatus" role="status">Enter an even Thumb start address. Expand registers on the right.</p>
+              <section id="singleProfile" hidden>
+                <div class="toolbar">
+                  <strong id="singleTitle"></strong>
+                  <label>Thumb opcode (hex) <input id="singleHex" size="6" maxlength="4" placeholder="1842" /></label>
+                  <button id="singleRun">Measure in RAM</button>
+                  <button id="singleStop" disabled>Stop</button>
+                  <button id="singleSave" disabled>Save profile</button>
+                  <button id="singleClose">Close</button>
+                </div>
+                <small id="singleTiming"></small>
+                <pre id="singleResult" role="status"></pre>
+                <details id="singleRaw" hidden><summary>Inputs, registers and memory</summary><pre></pre></details>
+              </section>
               <div id="opGrid"><table><thead><tr><th id="opAddressHeading" title="Instruction address inferred from the before-capture PC">Address</th><th hidden>Hex</th><th title="Inferred instruction from the transition starting at this address">Opcode</th><th>Hits</th><th>Registers</th></tr></thead><tbody id="opBody"></tbody></table></div>
               <details><summary>Offline traces &amp; payloads · <span id="timerSource">Offline</span></summary>
               <div class="toolbar">

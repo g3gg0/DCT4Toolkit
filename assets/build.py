@@ -29,11 +29,13 @@ def build(prefix, legacy_cc1=False):
         target = ROOT / "build" / name
         target.mkdir(parents=True, exist_ok=True)
         objects = []
-        for source in ("timer_trace/timer_trace.c", "shared/base/base.c"):
+        trace = "timer_trace" if device_type == 2 else "legacy_trace"
+        for source in (f"timer_trace/{trace}.c", "shared/base/base.c"):
             obj = target / (Path(source).stem + ".o")
             assembly = obj.with_suffix(".s")
             compiler_args = ("-lang-c", "-quiet") if legacy_cc1 else ("-S",)
             run("cc1" if legacy_cc1 else "gcc", *compiler_args,
+                *(["-ffunction-sections"] if device_type == 2 and source.endswith("base.c") else []),
                 "-mcpu=arm7tdmi", "-mthumb", "-Os", "-fno-common",
                 "-ffreestanding", "-fno-builtin", "-fno-pic", "-fno-unwind-tables",
                 f"-m{endian}-endian", "-Ishared/include", source, "-o", assembly)
@@ -50,7 +52,7 @@ def build(prefix, legacy_cc1=False):
         address = ram + 0x4000
         elf = target / "timer_trace.elf"
         binary = target / "timer_trace.bin"
-        run("ld", endian_flag,
+        run("ld", endian_flag, *(["--gc-sections"] if device_type == 2 else []),
             "--defsym", f"LOAD_ADDRESS={address}", "-T", "timer_trace/link.ld",
             "-Map", target / "timer_trace.map", "-o", elf, relocatable)
         if run("nm", "-u", elf).strip():
@@ -84,7 +86,7 @@ def build(prefix, legacy_cc1=False):
             "controlAddress": ram + 0x2000,
             "length": len(data),
             "sha256": hashlib.sha256(data).hexdigest(),
-            "symbols": {key: symbols[key] for key in ("main", *patches)},
+            "symbols": {key: symbols[key] for key in ("main", "romcall_addr", "romcall_r0", "romcall_r5", *patches)},
             "data": base64.b64encode(data).decode("ascii"),
             "relocatable": {
                 "format": "ELF32 ET_REL",

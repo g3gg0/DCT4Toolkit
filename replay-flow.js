@@ -38,7 +38,14 @@ const replayFlow = (() => {
       for (const group of groups) {
         const low=group[0].pc, high=group.at(-1).pc;
         const gap=last && last.end-w.delay>1;
-        if (!last || gap || low>last.high+radius || high<last.low-radius) {
+        // The adaptive search also emits the last matching sample before a
+        // change. Keep that endpoint with its previous state, not a new visit.
+        const previous = last?.rows.get(low);
+        const sameEndpoint = gap && groups.length === 1 && low === high &&
+          last.low === low && last.high === high && previous &&
+          previous.concat(group).every(f => f.r.every((value,i) => value === group[0].r[i]));
+        const revisit = previous && low < last.low && last.end > w.delay && !last.mixed;
+        if (!last || (gap && !sameEndpoint) || revisit || low>last.high+radius || high<last.low-radius) {
           last={sweep,delta:w.delta,start:w.delay,end:w.delay,low,high,gap,rows:new Map(),mixed:false};
           result.push(last);
         }
@@ -131,7 +138,7 @@ const replayFlow = (() => {
       heading.className="traceBlock";
       const title=heading.insertCell();
       title.colSpan=4;
-      title.textContent="Sweep "+v.sweep+" · Δ"+v.delta+" · delay "+v.start+" → "+v.end+
+      title.textContent="Window "+v.sweep+" · DMA count "+v.delta+" · delay "+v.start+" → "+v.end+
         " · ~"+hex(v.rows[0][0])+"–"+hex(v.rows.at(-1)[0])+
         (v.gap?" · sampling gap":"")+(v.mixed?" · overlapping window":"");
       fragment.append(heading);
@@ -141,18 +148,31 @@ const replayFlow = (() => {
         const next=v.rows[j+1];
         const transition=!next && following && following.sweep===v.sweep && !following.gap;
         const evidence=next?hint(entry,next,false):transition?hint(entry,following.rows[0],true):"";
-        row.insertCell().textContent=hex(pc);
+        const addressCell=row.insertCell();
+        addressCell.textContent=hex(pc);
+        const profile=document.createElement("button");
+        profile.type="button";
+        profile.className="probeOne";
+        profile.textContent="▶";
+        profile.setAttribute("aria-label","Profile "+hex(pc));
+        profile.dataset.tracePc=String(pc);
+        profile.dataset.traceDelay=String(hits.at(-1).delay);
+        profile.dataset.traceCount=String(v.delta);
+        addressCell.append(profile);
         row.insertCell().textContent=evidence || "—";
         row.insertCell().textContent=hits.length;
         const details=document.createElement("details");
         details.dataset.hit=v.sweep+":"+v.start+":"+pc;
         const summary=document.createElement("summary");
-        summary.textContent="Registers · delay "+hits[0].delay+"–"+hits.at(-1).delay;
+        const delays = [...new Set(hits.map(hit => hit.delay))];
+        summary.textContent="Registers · delay "+delays.join(", ");
         const pre=document.createElement("pre");
         details.append(summary,pre);
         details.ontoggle=()=>{
           if (!details.open) return;
-          pre.textContent=hits.map(f=>"Delay "+f.delay+" · resume "+hex(pc)+"\n"+
+          pre.textContent=hits.map(f=>"Delay "+f.delay+
+            (f.nopScan ? " · NOP scan: DMA "+f.nopScan.count+", actual delay "+f.nopScan.actualDelay : "")+
+            " · resume "+hex(pc)+"\n"+
             f.r.map((x,k)=>(k===16?"CPSR":k===15?"LR_irq":"R"+k)+"="+hex(x)).join("  ")).join("\n\n");
         };
         const adjacent=next && next[0]===pc+2 && hits.at(-1).delay-next[1][0].delay<=1 &&
