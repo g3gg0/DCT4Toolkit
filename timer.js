@@ -32,6 +32,7 @@ const timerTrace = (() => {
       loader?.asic === 0x1120 && loader.liveShell === "u_shell_v5.fia" ? loader : null;
   }
   const profiles=new WeakMap();
+  let latestProfile=0;
   function displayProfile(cell,registers,result) {
     const {opcode,confidence=0,text}=result;
     const stars=document.createElement("span");
@@ -48,6 +49,12 @@ const timerTrace = (() => {
     stars.setAttribute("aria-label",stars.title);
     cell.replaceChildren(opcode," ",stars);
     cell.title=stars.title;
+    if(result.llm?.instruction){
+      cell.append(" · LLM: "+result.llm.instruction+" ("+result.llm.confidence+"%)");
+    }
+    if(result.candidate && result.candidate!==opcode && result.candidate!==result.llm?.instruction)
+      cell.append(" · Candidate: "+result.candidate);
+    if(result.agentStatus)cell.append(" · "+result.agentStatus);
     let log=registers.querySelector(".traceAnalysisReport");
     if(!log){
       log=document.createElement("details");
@@ -58,7 +65,21 @@ const timerTrace = (() => {
       log.append(title,document.createElement("pre"));
       registers.append(log);
     }
-    log.querySelector("pre").textContent=text;
+    log.querySelector("pre").textContent=text+(result.llm?.instruction?
+      "\n\nLM Studio guess ("+result.llm.model+"): "+result.llm.instruction+
+        " · "+result.llm.confidence+"%\n"+result.llm.reason:"")+
+      (result.agentStatus?"\n\n"+result.agentStatus:"")+
+      (result.probes??[]).map(({label,plan,measurement,checks})=>
+        "\n\n"+label+" · "+plan.reason+"\nRegisters: "+plan.registers.map(({register,value})=>
+          "R"+register+"=0x"+fmt(value)).join(", ")+"\nWatch words: "+
+        plan.words.map(address=>"0x"+fmt(address)).join(", ")+
+        (measurement?"\n"+measurement.after.flatMap((value,i)=>
+          value===measurement.before[i]?[]:[names[i]+": "+fmt(measurement.before[i])+
+            " → "+fmt(value)]).join(", ")+"\n"+measurement.memory.map(({address,before,after})=>
+          "0x"+fmt(address)+": "+fmt(before)+" → "+fmt(after)).join("\n"):"")+
+        (checks?"\n"+checks.filter(c=>c.explicit || c.expected!==c.actual).map(({name,expected,actual})=>name+" expected "+fmt(expected)+
+          ", observed "+(actual===undefined?"unavailable":fmt(actual))).join("\n"):"")
+      ).join("");
   }
   const timeline=replayFlow.attach(el("flowOrder"),el("opGrid"),(hits,cell,registers)=>{
     const hit=hits.findLast(f=>profiles.has(f));
@@ -334,7 +355,7 @@ const timerTrace = (() => {
     const next=ordered[lo], previous=ordered[lo-1];
     if(next)(next.heading || next.tr).before(row.tr);
     else el("opBody").append(row.tr);
-    if(previous?.address!==address-2){
+    if(previous?.stride!==row.stride || previous.address+previous.stride!==address){
       const heading=document.createElement("tr");
       heading.className="traceBlock";
       const cell=heading.insertCell();
@@ -343,7 +364,7 @@ const timerTrace = (() => {
       row.tr.before(heading);
       row.heading=heading;
     }
-    if(next?.address===address+2 && next.heading){
+    if(next?.stride===row.stride && next.address===address+row.stride && next.heading){
       next.heading.remove();
       next.heading=null;
     }
@@ -368,7 +389,9 @@ const timerTrace = (() => {
         const changes=[...new Set(pairs.map(({before,after})=>before.flatMap((value,i)=>
           i===15 || value===after[i] ? [] : [names[i]+": "+fmt(value)+" → "+fmt(after[i])]
         ).join(", ")))].filter(Boolean);
-        return {...result,pc,registerOnly,changes,candidates:result.candidates.length ?
+        const sequential=pairs.every(({before,after})=>replayFlow.thumb(before[16])===replayFlow.thumb(after[16]) &&
+          ((before[15]+replayFlow.stride(before[16]))>>>0)===after[15]);
+        return {...result,pc,registerOnly,changes,sequential,candidates:result.candidates.length ?
           result.candidates : registerOnly};
       }));
     const candidates=[...new Set(results.flatMap(result=>result.candidates))];
@@ -380,10 +403,10 @@ const timerTrace = (() => {
       candidates.length>1?candidates.length+" candidates":"No instruction identified";
     const text="Analyze · "+outgoing.size+" comparable successor captures\n"+
       "Thumb reference model, not a decoded opcode or a target architecture claim. No bytes read. Separate replays may span multiple instructions; memory effects are not measured.\n"+
-      results.map(({from,pc,count,changed,candidates,registerOnly,changes})=>{
+      results.map(({from,pc,count,changed,candidates,registerOnly,changes,sequential})=>{
         const effects=changed.map(i=>names[i]).join(", ") || "none";
         const match=candidates.slice(0,8).join(" / ");
-        const missing=pc===((from+2)>>>0) && !changed.length ?
+        const missing=sequential && !changed.length ?
           "No observable effect; cannot distinguish a no-op from a store or unchanged result." :
           "No match in the modeled Thumb instructions.";
         return fmt(from)+" → "+fmt(pc)+" · "+count+" pairs · register/flag changes: "+effects+
@@ -394,10 +417,110 @@ const timerTrace = (() => {
     return {opcode,summary,text,unique:candidates.length===1 && results.length===1,
       strict:results.every(r=>r.candidates.length && !r.registerOnly.includes(r.candidates[0]))};
   }
-  function showSingleProfile(pc, frame, analysis, publish) {
+  async function agentProfile(pc, frame, analysis, samples, context, resolved, publish, stopped) {
+    const ask=traceAgents.connect(), session=hardwareSession();
+    const {start,end,markerBase}=Loader.guidedProbe;
+    const probes=analysis.probes=[];
+    const valid=samples.filter(s=>s.valid);
+    const base=valid[0].before;
+    const state=(values,ref)=>Object.fromEntries(values.flatMap((value,i)=>
+      value===ref?.[i]?[]:[[names[i],"0x"+fmt(value)]]));
+    const evidence={
+      sourcePC:"0x"+fmt(pc),normalFlow:state([...frame.r.slice(0,15),pc,frame.r[16]]),
+      baselineBefore:state(base),context:context(valid),testRAM:{start,endExclusive:end,markerBase},
+      observations:samples.map(({label,before,after,valid})=>
+        ({label,beforeOverrides:state(before,base),afterChanges:state(after,before),valid}))
+    };
+    const update=status=>{
+      analysis.agentStatus=status;
+      return publish(analysis) && !stopped();
+    };
+    const replay=async(label,plan)=>{
+      if(busy || !session || hardwareSession()!==session)throw Error("Hardware session changed or is busy");
+      const step={label,plan};
+      probes.push(step);
+      if(!update(label+" · measuring…"))return;
+      await phoneAction(label+" · "+fmt(pc),async(current)=>{
+        step.measurement=await current.profileTracePC(payloads["asic2-be"],frame,{
+          guided:plan,stopped:()=>stopped() || hardwareSession()!==current,
+          progress:message=>set("singleTiming",label+" · "+message)
+        });
+      });
+      if(stopped())return;
+      if(!step.measurement?.valid)throw Error("No verified replay result; see the hardware log");
+      return step;
+    };
+    const requestEvidence=(localEvidence,localAnalysis)=>({...evidence,localEvidence,localAnalysis,
+      probes:probes.flatMap(({label,plan,measurement})=>measurement?[{
+        label,plan,beforeOverrides:state(measurement.before,base),
+        afterChanges:state(measurement.after,measurement.before),
+        memory:measurement.memory.map(({address,before,after})=>
+          ({address:"0x"+fmt(address),before:"0x"+fmt(before),after:"0x"+fmt(after)}))
+      }]:[])});
+    let phase="LM Studio";
+    try {
+      for(let attempt=0;attempt<=traceAgents.maxProbes;attempt++){
+        if(stopped())break;
+        const all=[...valid,...probes.flatMap(step=>step.measurement?[step.measurement]:[])];
+        const local=attempt?traceAnalysis(new Set(all.map(({before,after})=>({ref:{values:before},values:after})))):analysis;
+        const branch=attempt && instructionProfile.profileBranch(all);
+        const exact=attempt?branch?branch.confidence===5:local.unique && local.strict:resolved;
+        let candidate=exact?(branch?.opcode ?? local.opcode):null;
+        const input=requestEvidence(local.localEvidence ?? local.text,local.summary);
+        let guess;
+        if(!candidate){
+          phase="LM Studio analysis";
+          if(!update(phase+" · "+(attempt+1)+"/"+(traceAgents.maxProbes+1)+"…"))break;
+          guess=await ask("analysis",input);
+          if(stopped())break;
+          analysis.llm=guess;
+          if(!guess.needsGuidedProbe && !/^unk$/i.test(guess.instruction.trim()))candidate=guess.instruction;
+        }
+        if(candidate){
+          analysis.candidate=candidate;
+          phase="Validator";
+          if(!update("Validator · planning counterprobe…"))break;
+          const plan=await ask("validator",{...input,candidate});
+          if(stopped())break;
+          const step=await replay("Validator",plan);
+          if(!step || stopped())break;
+          const {before,after,memory}=step.measurement;
+          const fallthrough=(pc+replayFlow.stride(before[16]))>>>0;
+          const registers=new Map(plan.expectedRegisters.map(({register,value})=>[register,value]));
+          const words=new Map(plan.expectedWords.map(({address,value})=>[address,value]));
+          const checks=step.checks=[
+            ...before.map((value,register)=>{
+              const reference=register===15?fallthrough:value;
+              return {name:names[register],expected:registers.get(register)??reference,
+                actual:after[register],reference,explicit:registers.has(register)};
+            }),
+            ...plan.words.map(address=>{
+              const word=memory.find(x=>x.address===address);
+              return {name:"0x"+fmt(address),expected:words.get(address)??word?.before,
+                actual:word?.after,reference:word?.before,explicit:words.has(address)};
+            })
+          ];
+          update(checks.some(check=>check.actual===undefined || check.actual!==check.expected)?"Counterprobe did not match":
+            checks.some(check=>check.expected!==check.reference)?"Counterprobe matched":
+            "Counterprobe inconclusive · no distinguishing effect");
+          return;
+        }
+        if(attempt===traceAgents.maxProbes){update("No candidate after "+attempt+" guided probes");return;}
+        phase="Guided probe "+(attempt+1)+"/"+traceAgents.maxProbes;
+        if(!update(phase+" · planning…"))break;
+        const plan=await ask("probing",{...input,guess});
+        if(stopped() || !await replay(phase,plan))break;
+      }
+      update("Agent profiling stopped");
+    } catch(e) {
+      update(stopped()?"Agent profiling stopped":phase+" · "+(e.name==="TimeoutError"?"request timed out":e.message));
+    }
+  }
+  function showSingleProfile(pc, frame, analysis, context, publish) {
     if (busy) return;
+    const profileId=++latestProfile;
     const panel=el("singleProfile"), stop=el("singleStop"), current=hardwareSession();
-    const samples=[];
+    const samples=[], completed=new Set();
     let cancelled=false;
     panel.hidden=false;
     set("singleTitle","Active profile · 0x"+fmt(pc));
@@ -412,19 +535,23 @@ const timerTrace = (() => {
     stop.onclick=()=>{cancelled=true;};
     const progress=message=>set("singleTiming","Direct entry · "+message);
     progress("Calibrating SPI/FIQ…");
-    return phoneAction("Active profile "+fmt(pc),async()=>{
-      let status="Complete";
+    let status="Complete";
+    return phoneAction("Active profile "+fmt(pc),async(current)=>{
+      if(cancelled)return;
       try {
         await current.profileTracePC(payloads["asic2-be"],frame,{
           stopped:()=>cancelled || hardwareSession()!==current,progress,
-          sample:s=>samples.push(s)
+          sample:s=>samples.push(s),completed
         });
-        if(cancelled)status="Stopped";
+        status=cancelled?"Stopped":"Complete";
       } catch(e) {
         status=e.message;
         if(e.name==="TimeoutError" || /RAM verification|transfer|execute|write/i.test(status))throw e;
-      } finally {
-        stop.hidden=true;
+      }
+    },{retryLimit:5,stopped:()=>cancelled,onRecovery:message=>{
+      status=message;
+      progress(message);
+    }}).finally(async()=>{
         const valid=samples.filter(s=>s.valid);
         progress(status+" · "+valid.length+"/"+samples.length+" usable · R12 = entry, SP = harness");
         if(valid.length){
@@ -450,7 +577,7 @@ const timerTrace = (() => {
             effects.push(names[i]+": "+effect);
           }
           const pseudo=analysis.opcode==="unk" && literal && effects.length===1 &&
-            valid.every(s=>s.after[15]===pc+2);
+            valid.every(s=>(s.before[16]&s.after[16]&32) && s.after[15]===pc+2);
           if(pseudo)analysis.opcode=literal;
           const distinct=new Set(valid.map(s=>s.before.join(","))).size;
           const complete=status==="Complete" && valid.length===samples.length;
@@ -460,9 +587,10 @@ const timerTrace = (() => {
           analysis.reason=distinct+" distinct inputs · "+(pseudo?"constant result, source unknown":
             !limit?"no match":!analysis.unique?"ambiguous match":!analysis.strict?"register-only match":
             "unique model match")+(complete?"":" · incomplete");
-          if(valid.some(s=>s.before[14]!==s.after[14]) &&
-             valid.every(s=>s.after[15]===pc+2 &&
-               s.before.every((v,i)=>i===14 || i===15 || v===s.after[i]))){
+          const linkHalf=valid.some(s=>s.before[14]!==s.after[14]) &&
+             valid.every(s=>(s.before[16]&32) && s.after[15]===pc+2 &&
+               s.before.every((v,i)=>i===14 || i===15 || v===s.after[i]));
+          if(linkHalf){
             analysis.opcode="BL (1/2)";
             analysis.confidence=2.5;
             analysis.reason="50% heuristic · only R14 changed, PC advanced by 2";
@@ -478,10 +606,14 @@ const timerTrace = (() => {
           const lines=samples.map(({label,before,after,valid})=>label+" → "+fmt(after[15])+
             (valid?" · "+(after.flatMap((v,i)=>i===15 || v===before[i]?[]:
               [names[i]+": "+fmt(before[i])+" → "+fmt(v)]).join(", ")||"unchanged"):" · rejected"));
-          publish({...analysis,text:analysis.text+"\n\n"+lines.join("\n")});
+          analysis={...analysis,localEvidence:analysis.text,text:analysis.text+"\n\n"+lines.join("\n")};
+          const resolved=branch?branch.confidence===5:
+            analysis.unique && analysis.strict && !pseudo && !linkHalf;
+          if(publish(analysis) && complete)
+            await agentProfile(pc,frame,analysis,samples,context,resolved,publish,
+              ()=>cancelled || profileId!==latestProfile);
         }
-      }
-    });
+    }).finally(()=>{if(profileId===latestProfile)stop.hidden=true;});
   }
   el("opGo").onclick = () => {
     const current = hardwareSession();
@@ -508,16 +640,23 @@ const timerTrace = (() => {
       };
       const windowKey=(delta,delay)=>delta+":"+delay;
       const reference=hit=>{
-        const pc=hit.values[15], predecessor=(pc-2)>>>0;
+        const pc=hit.values[15], cpsr=hit.values[16];
+        const predecessor=(pc-replayFlow.stride(cpsr))>>>0;
         const same=windows.get(windowKey(hit.delta,hit.delay))?.states;
         const earlier=windows.get(windowKey(hit.delta,hit.delay+1))?.states;
+        const sameMode=state=>replayFlow.thumb(state.first.values[16])===replayFlow.thumb(cpsr);
         for(const state of [same?.get(predecessor),earlier?.get(predecessor)])
-          if(state && !state.mixed)return state.first;
-        if(same?.has(predecessor) || earlier?.has(predecessor) || earlier?.size!==1)return null;
+          if(state && !state.mixed && sameMode(state))return state.first;
+        if(earlier?.size!==1)return null;
         const [state]=earlier.values();
         return state.mixed || state.first.values[15]===pc?null:state.first;
       };
-      const relation=(from,to)=>((from+2)>>>0)===to?"fall-through candidate":"non-sequential PC";
+      const relation=(before,after)=>{
+        const thumb=replayFlow.thumb(before[16]);
+        if(thumb!==replayFlow.thumb(after[16]))return thumb?"Thumb → ARM (CPSR.T)":"ARM → Thumb (CPSR.T)";
+        return ((before[15]+replayFlow.stride(before[16]))>>>0)===after[15]?
+          "fall-through candidate":"non-sequential PC";
+      };
       const linkHit=(hit,affected)=>{
         const ref=reference(hit);
         if(ref===hit.ref)return;
@@ -573,7 +712,7 @@ const timerTrace = (() => {
                   for(const hit of outgoing){
                     const to=hit.values[15];
                     block.append("After "+fmt(pc)+" → "+fmt(to)+" | delay "+hit.delay+
-                      " ("+relation(pc,to)+"; separate replay)\n",
+                      " ("+relation(hit.ref.values,hit.values)+"; separate replay)\n",
                       registers(hit.values,hit.ref.values,false),"\n\n");
                   }
                   hits.forEach((hit,i)=>{
@@ -595,7 +734,7 @@ const timerTrace = (() => {
                   changes.textContent=delta.join(", ") || (hit?"No register changes":"No comparable capture");
                   changes.classList.toggle("hasChanges",delta.length>0);
                   changes.title=hit?fmt(pc)+" → "+fmt(hit.values[15])+
-                    " · "+relation(pc,hit.values[15])+" · delay "+hit.delay:
+                    " · "+relation(hit.ref.values,hit.values)+" · delay "+hit.delay:
                     "No comparable successor capture";
                   refreshDetails();
                 };
@@ -607,18 +746,33 @@ const timerTrace = (() => {
                 const opcodeCell=tr.cells[2];
                 opcodeCell.textContent="unk";
                 opcodeCell.title="Not analyzed yet";
+                let revision=0;
                 const profile=frame=>{
+                  const run=++revision;
                   const successor=[...outgoing].find(hit=>hit.ref.values.every((v,i)=>
                     i===15 || v===frame.r[i]))?.values[15];
-                  return showSingleProfile(pc,{...frame,successor},traceAnalysis(outgoing),result=>{
+                  const context=valid=>{
+                    const describe=addresses=>[...new Set(addresses)].filter(address=>address!==pc).map(address=>{
+                      const row=byAddress.get(address);
+                      const profiled=row?.hits.map(hit=>profiles.get(raw[hit.index-1])).findLast(Boolean);
+                      const local=profiled ?? (row && traceAnalysis(row.outgoing));
+                      return {pc:"0x"+fmt(address),opcode:local?.opcode ?? "unk",
+                        evidence:profiled?.summary ?? local?.summary ?? "No trace row"};
+                    });
+                    return {predecessors:describe(hits.flatMap(hit=>hit.ref?[hit.ref.values[15]]:[])),
+                      successors:describe([...outgoing].map(hit=>hit.values[15]).concat(valid.map(s=>s.after[15])))};
+                  };
+                  return showSingleProfile(pc,{...frame,successor},traceAnalysis(outgoing),context,result=>{
+                    if(run!==revision || !tr.isConnected)return false;
                     profiles.set(frame,result);
                     displayProfile(opcodeCell,details.parentElement,result);
                     timeline.update();
+                    return true;
                   });
                 };
                 analyze.onclick=()=>profile(raw[hits.at(-1).index-1]);
                 tr.cells[0].append(analyze);
-                const row={address:pc,tr,hits,outgoing,profile,refresh,heading:null};
+                const row={address:pc,stride:replayFlow.stride(r[16]),tr,hits,outgoing,profile,refresh,heading:null};
                 byAddress.set(pc,row);
                 insertTraceRow(pc,row,ordered);
                 idle=0;

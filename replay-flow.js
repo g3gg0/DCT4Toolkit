@@ -4,6 +4,8 @@
 const replayFlow = (() => {
   const hex = n => (n >>> 0).toString(16).toUpperCase().padStart(8, "0");
   const radius = 16; // bytes: allow local gaps and backward jitter, not arbitrary jumps
+  const thumb = cpsr => !!(cpsr & 32);
+  const stride = cpsr => thumb(cpsr) ? 2 : 4;
 
   function visits(frames) {
     const windows = [];
@@ -67,12 +69,20 @@ const replayFlow = (() => {
     const value=samples[0].r[index];
     return samples.every(f=>f.r[index]===value) ? value : null;
   }
+  function mode(samples) {
+    const first=thumb(samples[0].r[16]);
+    return samples.every(f=>thumb(f.r[16])===first)?first:null;
+  }
+  function sequential([pc,a],[next,b]) {
+    const state=mode(a);
+    return state!==null && state===mode(b) && next===((pc+(state?2:4))>>>0);
+  }
 
   function hint([pc,a],[next,b],transfer) {
     const notes=[];
-    const modeA=a[0].r[16]&32, modeB=b[0].r[16]&32;
-    if(modeA!==modeB && a.every(f=>(f.r[16]&32)===modeA) && b.every(f=>(f.r[16]&32)===modeB))
-      return "Mode switch? "+(modeA?"16→32":"32→16")+" · CPSR.T changed → ~"+hex(next);
+    const modeA=mode(a), modeB=mode(b);
+    if(modeA!==null && modeB!==null && modeA!==modeB)
+      return "Mode switch? "+(modeA?"Thumb → ARM":"ARM → Thumb")+" · CPSR.T changed → ~"+hex(next);
     if (transfer) {
       const lr=stable(a,14), after=stable(b,14);
       const target=" → ~"+hex(next);
@@ -86,7 +96,7 @@ const replayFlow = (() => {
       } else {
         notes.push("Branch?"+target+" · condition unknown");
       }
-    } else if (next===pc+2 && a.at(-1).delay-b[0].delay<=1 && a[0].delay>=b.at(-1).delay) {
+    } else if (sequential([pc,a],[next,b]) && a.at(-1).delay-b[0].delay<=1 && a[0].delay>=b.at(-1).delay) {
       const sp=stable(a,13), after=stable(b,13);
       if (sp!==null && after!==null && sp!==after) {
         const diff=after-sp;
@@ -129,7 +139,7 @@ const replayFlow = (() => {
     }
     if(mixed.length)delta.append((changes.length?" · ":"")+"Varies: "+mixed.join(", "));
     if(!changes.length && !mixed.length)delta.textContent="No register changes";
-    if(target!==pc+2)delta.prepend("~ → "+hex(target)+" · ");
+    if(!sequential(entry,successor))delta.prepend("~ → "+hex(target)+" · ");
   }
 
   function render(body,frames,decorate) {
@@ -179,8 +189,10 @@ const replayFlow = (() => {
             " · resume "+hex(pc)+"\n"+
             f.r.map((x,k)=>(k===16?"CPSR":k===15?"LR_irq":"R"+k)+"="+hex(x)).join("  ")).join("\n\n");
         };
-        const adjacent=next && next[0]===pc+2 && hits.at(-1).delay-next[1][0].delay<=1 &&
-          hits[0].delay>=next[1].at(-1).delay;
+        const timeAdjacent=next && hits.at(-1).delay-next[1][0].delay<=1 && hits[0].delay>=next[1].at(-1).delay;
+        const fromMode=mode(hits), toMode=next?mode(next[1]):null;
+        const exchange=fromMode!==null && toMode!==null && fromMode!==toMode;
+        const adjacent=timeAdjacent && (sequential(entry,next) || exchange);
         const cell=row.insertCell();
         registerDelta(cell,entry,adjacent?next:transition?following.rows[0]:null);
         cell.append(details);
@@ -229,6 +241,6 @@ const replayFlow = (() => {
     }
     return {reset,update};
   }
-  return {visits,hint,render,attach};
+  return {visits,hint,render,attach,thumb,stride};
 })();
 if(typeof module!=="undefined") module.exports=replayFlow;

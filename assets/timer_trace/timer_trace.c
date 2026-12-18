@@ -303,10 +303,13 @@ void timing_step(unsigned int loops, unsigned int nops)
         "cmp r6,#0; beq saved_ok;"
         "sub r7,r7,#1; bne timing_step_savestate; b timing_step_quit;"
         "saved_ok: cmp r5,#0; beq timing_step_quit;"
+        /* The first FIQ saved the caller's high registers. Do not leak the
+         * compiler's delay counters into the target's entry state. */
+        "mov r6,#0; mov r8,r6; mov r9,r6; mov r10,r6; mov r11,r6;"
         /* Preselect a Thumb entry point before kicking SPI. Every phase
          * takes the same branch; only the number of NOPs varies. */
         "ldr r7,.fine_target; lsl r4,r4,#1; sub r7,r7,r4;"
-        "mov r6,#0; bl spi_start; bx r7;"
+        "bl spi_start; mov r12,r6; bx r7;"
         "nop; nop; nop;"
         ".fine_done:;"
         "timing_step_loop:"
@@ -358,7 +361,7 @@ void timing_calib(void)
     asm volatile (
         "push {r0-r7,lr};"
         "mov r5,#1; lsl r5,r5,#16;"
-        "ldr r6,.signalvalue; bl spi_start;"
+        "ldr r6,.signalvalue; bl spi_start; nop;" /* match the R12 reset */
         /* load registers so we have this delay also calibrate */
 		"ldr    r0, .romcall_r0;"
 		"ldr    r0, [r0];"
@@ -443,41 +446,21 @@ main ( )
 	return 1;
 }
 
-int
-code_main (  )
+static void __attribute__((noinline))
+trace_transfer(unsigned cmd, unsigned delay, unsigned units)
 {
-	freeram    = RAM_BASE + 0x0004B5A0;
-	state      = RAM_BASE + 0x0004B5A4;
-	saved      = RAM_BASE + 0x0004B5A8;
-
-	registers  = RAM_BASE + 0x0004B5B0;
-	storage    = RAM_BASE + 0x0004B6B0;
-
-	config     = CONTROL_MEMORY_BASE;
-	cpy_area   = CONTROL_MEMORY_BASE + 0x00001000;
-	buffer     = CONTROL_MEMORY_BASE + 0x00001800;
-	/* at +0x2000 this code will start */
-
-	irq_stack_addr = IRQ_STACK;
-	{
-        unsigned cmd = config[0], delay = config[4];
         unsigned loops = delay & 0xffff, nops = delay >> 16;
         unsigned old, vector, clock, mode, divider, ctrl, request, count, io, mem;
         config[1] = 0;
-        if (!ASIC2_DEVICE || cmd < 1 || cmd > 3) return 0;
-        if (cmd == 1) {
-            config[1] = 1;
-            return 0;
-        }
-        spi_count = config[3] ? config[3] : 16;
-        if (spi_count < 4 || spi_count > 256 || (cmd == 3 && (!loops || nops > 3))) return 0;
+        spi_count = units;
+        if (spi_count < 4 || spi_count > 256 || (cmd == 3 && (!loops || nops > 3))) return;
         old = masks(0xc0);
         ctrl = H(DMA);
         request = H(REQ);
         if ((ctrl & 1) || (request & 0x7fff) || H(CTSI+8) != 0xffff ||
             H(CTSI+12) != 0xffff || H(CTSI+0x28) != 2) {
             masks(old);
-            return 0;
+            return;
         }
         vector = W(0x3c);
         clock = H(CTSI+0x34);
@@ -517,6 +500,78 @@ code_main (  )
         H(SPI+0x2e) = divider;
         H(CTSI+0x36) = (~clock) & 3;
         masks(old);
+}
+
+/* Command 4: eight vectors at most. Host supplies the expected full entry
+ * state once per vector. Results contain status and the raw FIQ snapshot. */
+#define BATCH_MAX 8
+#define BATCH_BASE (RAM_BASE + 0x5000)
+struct profile_result {
+    u32 status;
+    u32 after[17];
+};
+struct profile_batch {
+    u32 length, entry_delay, exit_delay, units, baseline_pc, completed;
+    u32 input[BATCH_MAX][17];
+    struct profile_result result[BATCH_MAX];
+};
+
+int code_main(void)
+{
+    unsigned cmd, i, j, length;
+    volatile struct profile_batch *batch = (volatile struct profile_batch *)BATCH_BASE;
+    volatile u32 *stub = (volatile u32 *)(RAM_BASE + 0x3200);
+    volatile u32 *snapshot;
+    volatile struct profile_result *result;
+
+    freeram = RAM_BASE + 0x0004B5A0;
+    state = RAM_BASE + 0x0004B5A4;
+    saved = RAM_BASE + 0x0004B5A8;
+    registers = RAM_BASE + 0x0004B5B0;
+    storage = RAM_BASE + 0x0004B6B0;
+    config = CONTROL_MEMORY_BASE;
+    cpy_area = CONTROL_MEMORY_BASE + 0x00001000;
+    buffer = CONTROL_MEMORY_BASE + 0x00001800;
+    irq_stack_addr = IRQ_STACK;
+    snapshot = storage;
+    cmd = config[0];
+    config[1] = 0;
+    if (!ASIC2_DEVICE) return 0;
+    if (cmd == 1) config[1] = 1;
+    else if (cmd == 2 || cmd == 3) trace_transfer(cmd, config[4], config[3] ? config[3] : 16);
+    else if (cmd == 4) {
+        length = batch->length;
+        batch->completed = 0;
+        if (!length || length > BATCH_MAX || romcall_addr != RAM_BASE + 0x3201)
+            return 0;
+        for (i = 0; i < length; ++i) {
+            result = &batch->result[i];
+            result->status = 2;
+            for (j = 0; j < 8; ++j) stub[7+j] = batch->input[i][j];
+            stub[6] = batch->input[i][16];
+            trace_transfer(3, batch->entry_delay, batch->units);
+            if (config[1] != 2 || config[2] != batch->units ||
+                !(config[3] & DONE) || config[4] != batch->units) break;
+            for (j = 0; j < 17; ++j)
+                if ((j == 15 ? snapshot[j]-4 : snapshot[j]) != batch->input[i][j]) break;
+            if (j != 17) { result->status = 3; break; }
+
+            trace_transfer(3, batch->exit_delay, batch->units);
+            if (config[1] != 2 || config[2] != batch->units ||
+                !(config[3] & DONE) || config[4] != batch->units) break;
+            for (j = 0; j < 17; ++j) result->after[j] = snapshot[j];
+            if (snapshot[15]-4 == batch->input[i][15]) result->status = 0;
+            else if (snapshot[15]-4 == batch->baseline_pc) result->status = 1;
+            else {
+                trace_transfer(3, batch->exit_delay, batch->units);
+                if (config[1] != 2 || config[2] != batch->units ||
+                    !(config[3] & DONE) || config[4] != batch->units) break;
+                for (j = 0; j < 17; ++j) if (snapshot[j] != result->after[j]) break;
+                result->status = j == 17;
+            }
+            batch->completed = i+1;
+        }
+        config[1] = 4;
     }
     return 0;
 }

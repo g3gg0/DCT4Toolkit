@@ -71,6 +71,13 @@ const instructionProfile = (() => {
     const from=before[15], to=after[15];
     const flags=before[16]>>>28, nextFlags=after[16]>>>28;
     const candidates=new Set();
+    const thumb=!!(before[16]&32), nextThumb=!!(after[16]&32);
+    if(!registersOnly && thumb!==nextThumb){
+      if(to%(nextThumb?2:4)===0)
+        candidates.add(thumb?"Thumb → ARM":"ARM → Thumb");
+      return candidates;
+    }
+    if(!registersOnly && !thumb)return candidates;
     if(!registersOnly && (before[16]&0x0fffffff)!==(after[16]&0x0fffffff))return candidates;
     if(!registersOnly && to!==((from+2)>>>0)){
       const offset=(to-from-4)|0;
@@ -95,6 +102,11 @@ const instructionProfile = (() => {
       for(let i=0;i<8;i++){
         const a=before[i];
         add("MOVS "+dest+", R"+i,a,nz(a)+(flags&3));
+        for(let shift=1;shift<32;shift++){
+          const result=(a<<shift)>>>0;
+          const carry=(a>>>(32-shift))&1;
+          add("LSLS "+dest+", R"+i+", #"+shift,result,nz(result)+(carry<<1)+(flags&1));
+        }
         for(const [op,imm] of [["ADDS",(value-a)>>>0],["SUBS",(a-value)>>>0]]){
           if(imm<=(i===d?255:7)){
             const operands=i===d?dest:dest+", R"+i;

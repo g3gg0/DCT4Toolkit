@@ -337,7 +337,7 @@ class Loader {
     ).join("");
     if (
       hash !==
-      "71584acb8cde4c8d67ffb35b1ce52fdcf7fe2a8f1ee2d06a0362becb77ebdf63"
+      "6652e9920b0b6f3d6bc7d67c15ebcc98abf19419815449c10410354abddfa7e1"
     )
       throw Error("Unsupported marker build");
     const v = new DataView(image.buffer);
@@ -376,7 +376,7 @@ class Loader {
       if ((await this.#shellRequest(0x31, profile.entryPoint, [], 1))[0] !== 85)
         throw Error("execute");
       const response = await words(0x2000, 5);
-      if (cmd !== 1 && (response[0] !== cmd || response[2] !== count ||
+      if ((cmd === 2 || cmd === 3) && (response[0] !== cmd || response[2] !== count ||
           !(response[3] & 0x800) || response[4] !== count))
         throw Error("Incomplete transfer: " + response);
       return response;
@@ -413,6 +413,8 @@ class Loader {
       const ok = Number.isInteger(k) && k >= 0 && k <= 192 &&
         !!(r[16] & 32) && r[7] === (entry | 1) &&
         r.slice(0, 7).every((x, j) => x === (k <= j ? 0 : k - ((k - 1 - j) % 7)));
+      if(ok && r.slice(8,13).some(value=>value!==0))
+        throw Error("Unexpected R8–R12 marker state: "+r.slice(8,13).map(value=>fmt(value)).join(" "));
       return { coarse, nops, c, r, k, ok };
     };
     const pointer = profile.symbols.romcall_addr;
@@ -609,11 +611,75 @@ class Loader {
       }
     });
   }
-  async profileTracePC(profile, frame, {stopped, progress, sample}) {
+  async #profileBatches(trace, cases, before, baseline, entryDelay, delay, {stopped, progress, sample, completed}) {
+    const batchSize=8, address=0x5000, header=24, inputBytes=17*4, resultBytes=18*4;
+    const results=address+header+batchSize*inputBytes;
+    const packDelay=value=>((value&3)<<16)|(value>>2);
+    if(!completed.has("Trace")){
+      sample({label:"Trace",before,after:baseline,entryDelay,delay,valid:true});
+      completed.add("Trace");
+    }
+    const pending=cases.filter(({label})=>!completed.has(label));
+    if(!pending.length || stopped())return;
+    await this.#withTraceScratch(address,header+batchSize*(inputBytes+resultBytes),trace.write,async()=>{
+      for(let offset=0;offset<pending.length && !stopped();offset+=batchSize){
+        const batch=pending.slice(offset,offset+batchSize);
+        const request=new DataView(new ArrayBuffer(header+batch.length*inputBytes));
+        [batch.length,packDelay(entryDelay),packDelay(delay),trace.ref[4],baseline[15],0]
+          .forEach((value,i)=>request.setUint32(i*4,value));
+        batch.forEach(({input},index)=>input.forEach((value,i)=>request.setUint32(header+index*inputBytes+i*4,value)));
+        progress("On-device batch · "+completed.size+"/"+(cases.length+1)+" vectors returned");
+        await trace.write(address,new Uint8Array(request.buffer));
+        if(stopped())return;
+        const response=await trace.call(4);
+        if(response[0]!==4 || response[1]!==4)throw Error("Invalid profile batch response");
+        const [count]=await trace.words(address+20,1);
+        if(count>batch.length)throw Error("Invalid profile batch length: "+count);
+        const words=await trace.words(results,(count+(count<batch.length?1:0))*18);
+        for(let i=0;i<count;i++){
+          const status=words[i*18], after=words.slice(i*18+1,(i+1)*18);
+          if(status!==0 && status!==1)throw Error("Invalid profile vector status: "+status);
+          after[15]=(after[15]-4)>>>0;
+          const {label,input}=batch[i];
+          sample({label,before:input,after,entryDelay,delay,valid:status===1});
+          completed.add(label);
+        }
+        if(count<batch.length){
+          const label=batch[count].label;
+          throw Error(words[count*18]===3?"Entry drift: "+label:"No FIQ snapshot in batch: "+label);
+        }
+      }
+    });
+  }
+  #profileEntryOffsets = new Map();
+
+  static guidedProbe = Object.freeze({start:0x3500,end:0x3600,markerBase:0xa5c10000});
+
+  static validateGuidedProbe(plan) {
+    const {start,end}=Loader.guidedProbe;
+    const scratch=value=>Number.isInteger(value) && value>=start && value<end;
+    if(!Array.isArray(plan?.registers) || plan.registers.length>8 ||
+       !Array.isArray(plan.words) || plan.words.length>8 ||
+       !plan.registers.length && !plan.words.length ||
+       plan.registers.some(r=>!Number.isInteger(r?.register) || r.register<0 || r.register>7 ||
+         !(Number.isInteger(r.value) && r.value>=0 && r.value<=255 || scratch(r.value))) ||
+       plan.words.some(address=>!scratch(address) || address%4) ||
+       new Set(plan.registers.map(r=>r.register)).size!==plan.registers.length ||
+       new Set(plan.words).size!==plan.words.length)
+      throw Error("Guided probe requires distinct R0–R7 inputs (0–255 or test RAM pointers) and aligned test RAM words");
+  }
+
+  async profileTracePC(profile, frame, {stopped, progress, sample, completed=new Set(), guided}) {
     const {pc,r}=frame, entry=0x3200;
+    const {start,end,markerBase}=Loader.guidedProbe;
     validateTraceStart(pc,1);
-    if(!r || r.length!==17 || (!(r[16]&32) && pc%4) || (pc>=entry && pc<entry+112))
-      throw Error("Need a captured entry outside the replay stub.");
+    if(guided){
+      Loader.validateGuidedProbe(guided);
+      if(pc>=start && pc<end)throw Error("Guided probe target overlaps test RAM");
+    }
+    if(!r || r.length!==17 || (!(r[16]&32) && pc%4) ||
+       (pc>=entry && pc<entry+112) || (pc>=0x5000 && pc<0x5478))
+      throw Error("Need a captured entry outside the profiling scratch RAM.");
     const reserved=[0xdeadbeef,0xdeadbabe,0xbabeface,0xc01dface];
     if(reserved.includes(r[6]))throw Error("R6 conflicts with FIQ control values");
     const trace=await this.#prepareTrace(profile,entry,true);
@@ -626,38 +692,73 @@ class Loader {
     [0x477846c0,0xe59f700c,0xe128f007,0xe28f7008,0xe8975fff,
       0xe12fff1c,r[16],...r.slice(0,12),pc|((r[16]>>>5)&1),r[14]]
       .forEach((v,i)=>stub.setUint32(i*4,v));
-    const capture=async delay=>{
+    const capture=async (delay,allowOverrun=false)=>{
       const c=await call(3,delay>>2,delay&3);
+      if(c[1]===3 && allowOverrun)return null;
       if(c[1]!==2)throw Error("No FIQ snapshot at delay "+delay);
       const values=await words(0x4b6b0,17);
       values[15]=(values[15]-4)>>>0;
       return values;
     };
-    await this.#withTraceScratch(entry,stub.byteLength,write,async()=>{
+    const run=()=>this.#withTraceScratch(entry,stub.byteLength,write,async()=>{
       await write(entry,new Uint8Array(stub.buffer));
-      let before,delay=timing.zeroDelay,entryDelay;
-      for(;delay>=timing.zeroDelay-96 && !stopped();delay--){
+      const thumb=!!(r[16]&32);
+      // The direct-entry stub costs about 26 calibrated steps on UPP 1120.
+      // A cached offset is a starting point, never a substitute for a capture.
+      const offset=this.#profileEntryOffsets.get(thumb)??26;
+      let before,baseline,delay=Math.max(4,timing.zeroDelay-offset),entryDelay;
+      const earliest=Math.max(4,timing.zeroDelay-96);
+      let canRewind=delay<timing.zeroDelay;
+      for(;delay>=earliest && !stopped();delay--){
         progress("Finding first FIQ boundary · delay "+delay);
-        const state=await capture(delay);
-        if(state[15]===pc){
+        const state=await capture(delay,canRewind && !before);
+        if(state?.[15]===pc){
           if(!r.slice(0,15).every((v,i)=>i===12 || i===13 || v===state[i]) ||
              ((state[16]^r[16])&0xf0000020))throw Error("Entry registers differ from trace");
           before=state;
           entryDelay=delay;
-        }else if(before)break;
-        else if(state[15]<entry || state[15]>=entry+36)
+        }else if(before){
+          baseline=state;
+          break;
+        }else if(state && state[15]>=entry && state[15]<entry+36){
+          canRewind=false;
+        }else if(canRewind){
+          // A seed that already overshot cannot find entry by executing more.
+          canRewind=false;
+          delay=timing.zeroDelay+1;
+        }else{
           throw Error("No confirmed entry boundary at "+fmt(pc));
+        }
       }
       if(stopped())return;
-      if(!before || delay<timing.zeroDelay-96)
+      if(!before || !baseline || delay!==entryDelay-1)
         throw Error("No distinct successor within calibration window");
-      const baseline=await capture(delay);
       const same=(a,b)=>a.every((v,i)=>v===b[i]);
       if(baseline[15]===pc+4 && frame.successor===pc+2 && !((before[16]^baseline[16])&32))
         throw Error("FIQ skipped the observed successor");
       if(baseline[15]===pc || !same(baseline,await capture(delay)))
         throw Error("Unstable first successor; no profile inferred");
-      const cases=[{label:"Trace",input:before}];
+      this.#profileEntryOffsets.set(thumb,timing.zeroDelay-entryDelay);
+      if(guided){
+        const input=before.slice();
+        for(const {register,value} of guided.registers)input[register]=value;
+        const image=new DataView(new ArrayBuffer(end-start));
+        for(let offset=0;offset<image.byteLength;offset+=4)
+          image.setUint32(offset,markerBase+offset);
+        await write(start,new Uint8Array(image.buffer));
+        const memoryBefore=[];
+        for(const address of guided.words)memoryBefore.push((await words(address,1))[0]);
+        let measured;
+        await this.#profileBatches(trace,[{label:"Guided probe",input}],before,baseline,entryDelay,delay,
+          {stopped,progress,completed:new Set(["Trace"]),sample:value=>{measured=value;}});
+        if(!measured || stopped())return;
+        if(!measured.valid)throw Error("Guided probe did not reach a verified successor");
+        const memory=[];
+        for(const [i,address] of guided.words.entries())
+          memory.push({address,before:memoryBefore[i],after:(await words(address,1))[0]});
+        return {...measured,memory};
+      }
+      const cases=[];
       for(const delta of [4,16,128,256]){
         for(let i=0;i<8;i++){
           const input=before.slice();
@@ -671,26 +772,19 @@ class Loader {
         for(let i=0;i<8;i++)input[i]=[0,16,32,64,128,256,512,1024][(i+shift)%8];
         cases.push({label:"Pattern "+shift,input});
       }
+      const overlap=before.slice();
+      // Give each pair a shared bit and distinct bits to separate OR, XOR and ADD.
+      for(let i=0;i<8;i++)overlap[i]=0x100|(1<<i);
+      cases.push({label:"Pattern overlap",input:overlap});
       // Test even a baseline fall-through: it could be an untaken branch.
       for(let flags=0;flags<16;flags++){
         const input=before.slice();
         input[16]=((before[16]&0x0fffffff)|(flags<<28))>>>0;
         cases.push({label:"NZCV "+flags.toString(2).padStart(4,"0"),input});
       }
-      for(const [index,{label,input}] of cases.entries()){
-        if(stopped())return;
-        progress((index+1)+"/"+cases.length+" · "+label+" · delay "+delay);
-        input.slice(0,8).forEach((v,i)=>stub.setUint32(28+i*4,v));
-        stub.setUint32(24,input[16]);
-        if(index)await write(entry+24,new Uint8Array(stub.buffer,24,36));
-        const start=index?await capture(entryDelay):before;
-        if(!same(start,input))throw Error("Entry drift: "+label);
-        if(stopped())return;
-        const after=index?await capture(delay):baseline;
-        const valid=after[15]!==pc && (after[15]===baseline[15] || same(after,await capture(delay)));
-        sample({label,before:start,after,entryDelay,delay,valid});
-      }
+      await this.#profileBatches(trace,cases,before,baseline,entryDelay,delay,{stopped,progress,sample,completed});
     });
+    return guided?this.#withTraceScratch(start,end-start,write,run):run();
   }
   async traceFrom(profile, start, repeats, { stopped, onSample, onAttempt = () => {} }) {
     validateTraceStart(start, repeats);
