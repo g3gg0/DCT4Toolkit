@@ -69,6 +69,7 @@ const timerTrace = (() => {
       "\n\nLM Studio guess ("+result.llm.model+"): "+result.llm.instruction+
         " · "+result.llm.confidence+"%\n"+result.llm.reason:"")+
       (result.agentStatus?"\n\n"+result.agentStatus:"")+
+      (result.agentNotes?.length?"\n\n"+result.agentNotes.join("\n"):"")+
       (result.probes??[]).map(({label,plan,measurement,checks})=>
         "\n\n"+label+" · "+plan.reason+"\nRegisters: "+plan.registers.map(({register,value})=>
           "R"+register+"=0x"+fmt(value)).join(", ")+"\nWatch words: "+
@@ -417,10 +418,11 @@ const timerTrace = (() => {
     return {opcode,summary,text,unique:candidates.length===1 && results.length===1,
       strict:results.every(r=>r.candidates.length && !r.registerOnly.includes(r.candidates[0]))};
   }
-  async function agentProfile(pc, frame, analysis, samples, context, resolved, publish, stopped) {
-    const ask=traceAgents.connect(), session=hardwareSession();
+  async function agentProfile(pc, frame, analysis, samples, context, resolved, publish, stopped, signal) {
+    const session=hardwareSession();
     const {start,end,markerBase}=Loader.guidedProbe;
     const probes=analysis.probes=[];
+    const notes=analysis.agentNotes=[];
     const valid=samples.filter(s=>s.valid);
     const base=valid[0].before;
     const state=(values,ref)=>Object.fromEntries(values.flatMap((value,i)=>
@@ -435,6 +437,11 @@ const timerTrace = (() => {
       analysis.agentStatus=status;
       return publish(analysis) && !stopped();
     };
+    let phase="LM Studio";
+    const ask=traceAgents.connect({signal,stopped,onRetry:({attempt,total,reason})=>{
+      notes.push(phase+" · "+reason+" · retry "+attempt+"/"+total);
+      update(phase+" · retry "+attempt+"/"+total+"…");
+    }});
     const replay=async(label,plan)=>{
       if(busy || !session || hardwareSession()!==session)throw Error("Hardware session changed or is busy");
       const step={label,plan};
@@ -457,7 +464,6 @@ const timerTrace = (() => {
         memory:measurement.memory.map(({address,before,after})=>
           ({address:"0x"+fmt(address),before:"0x"+fmt(before),after:"0x"+fmt(after)}))
       }]:[])});
-    let phase="LM Studio";
     try {
       for(let attempt=0;attempt<=traceAgents.maxProbes;attempt++){
         if(stopped())break;
@@ -467,21 +473,45 @@ const timerTrace = (() => {
         const exact=attempt?branch?branch.confidence===5:local.unique && local.strict:resolved;
         let candidate=exact?(branch?.opcode ?? local.opcode):null;
         const input=requestEvidence(local.localEvidence ?? local.text,local.summary);
-        let guess;
+        let guess, analysisFailure;
         if(!candidate){
           phase="LM Studio analysis";
           if(!update(phase+" · "+(attempt+1)+"/"+(traceAgents.maxProbes+1)+"…"))break;
-          guess=await ask("analysis",input);
+          try {
+            guess=await ask("analysis",input);
+          } catch(e) {
+            if(!e.retryable)throw e;
+            analysisFailure="Analysis returned no candidate · "+e.message;
+            notes.push("Attempt "+(attempt+1)+" · "+analysisFailure);
+          }
           if(stopped())break;
-          analysis.llm=guess;
-          if(!guess.needsGuidedProbe && !/^unk$/i.test(guess.instruction.trim()))candidate=guess.instruction;
+          if(guess){
+            analysis.llm=guess;
+            if(!guess.needsGuidedProbe && !/^unk$/i.test(guess.instruction.trim()))candidate=guess.instruction;
+          }
         }
         if(candidate){
           analysis.candidate=candidate;
           phase="Validator";
           if(!update("Validator · planning counterprobe…"))break;
-          const plan=await ask("validator",{...input,candidate});
+          let plan=await ask("validator",{...input,candidate});
+          const ineffectiveWrite=plan=>{
+            const overrides=new Map(plan.registers.map(({register,value})=>[register,value]));
+            const unchanged=plan.expectedRegisters.filter(({register,value})=>
+              register<15 && (overrides.get(register)??base[register])===value);
+            return unchanged.length?"Expected write already equals the input: "+unchanged.map(({register,value})=>
+              names[register]+"=0x"+fmt(value)).join(", ")+". Choose a different input for written registers; omit unchanged registers.":null;
+          };
           if(stopped())break;
+          const planFeedback=ineffectiveWrite(plan);
+          if(planFeedback){
+            notes.push("Validator rejected plan · "+planFeedback);
+            if(!update("Validator · replanning counterprobe…"))break;
+            plan=await ask("validator",{...input,candidate,rejectedPlan:plan,planFeedback});
+          }
+          if(stopped())break;
+          const rejected=ineffectiveWrite(plan);
+          if(rejected){update("Counterprobe inconclusive · "+rejected);return;}
           const step=await replay("Validator",plan);
           if(!step || stopped())break;
           const {before,after,memory}=step.measurement;
@@ -507,8 +537,8 @@ const timerTrace = (() => {
         }
         if(attempt===traceAgents.maxProbes){update("No candidate after "+attempt+" guided probes");return;}
         phase="Guided probe "+(attempt+1)+"/"+traceAgents.maxProbes;
-        if(!update(phase+" · planning…"))break;
-        const plan=await ask("probing",{...input,guess});
+        if(!update(phase+(analysisFailure?" · planning after analysis failure…":" · planning…")))break;
+        const plan=await ask("probing",{...input,guess,analysisFailure});
         if(stopped() || !await replay(phase,plan))break;
       }
       update("Agent profiling stopped");
@@ -521,6 +551,7 @@ const timerTrace = (() => {
     const profileId=++latestProfile;
     const panel=el("singleProfile"), stop=el("singleStop"), current=hardwareSession();
     const samples=[], completed=new Set();
+    const requests=new AbortController();
     let cancelled=false;
     panel.hidden=false;
     set("singleTitle","Active profile · 0x"+fmt(pc));
@@ -532,7 +563,7 @@ const timerTrace = (() => {
     panel.setAttribute("role","status");
     if(!current){set("singleTiming","Connect the UPP shell for active profiling");return;}
     stop.hidden=false;
-    stop.onclick=()=>{cancelled=true;};
+    stop.onclick=()=>{cancelled=true;requests.abort();};
     const progress=message=>set("singleTiming","Direct entry · "+message);
     progress("Calibrating SPI/FIQ…");
     let status="Complete";
@@ -611,7 +642,7 @@ const timerTrace = (() => {
             analysis.unique && analysis.strict && !pseudo && !linkHalf;
           if(publish(analysis) && complete)
             await agentProfile(pc,frame,analysis,samples,context,resolved,publish,
-              ()=>cancelled || profileId!==latestProfile);
+              ()=>cancelled || profileId!==latestProfile,requests.signal);
         }
     }).finally(()=>{if(profileId===latestProfile)stop.hidden=true;});
   }
