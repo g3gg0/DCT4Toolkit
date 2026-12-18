@@ -17,6 +17,8 @@ const shell = (() => {
   let owner = null;
   let following = false;
   let previousRead = null;
+  let cbusClockOwner = null;
+  let cbusScanStopped = false;
   const profile = () => asicProfiles.get(loader?.asic);
   const regions = () => profile()?.regions ?? [];
   const regionAt = (start) => regions().find(r => start >= r.base && start < r.base + r.length);
@@ -213,13 +215,16 @@ const shell = (() => {
     el("cpIdentify").disabled = busy || !live || loader.asic !== 0x1120 ||
       loader.liveShell !== "u_shell_v5.fia";
     el("cpScan").disabled = el("cpIdentify").disabled;
-    for (const id of ["cbusStatus","cbusRead","cbusDevice","cbusRegister","cbusCount","uemRead","uemClockRead","uemUnlockRead","uemAdcChannel","uemAdcRead"])
+    for (const id of ["cbusRead","cbusDevice","cbusRegister","cbusCount","uemUnlockRead"])
       el(id).disabled = el("cpIdentify").disabled;
     if (active !== "shell" || page !== "dump") following = false;
     set("liveMode", live ? "Live Memory" : "Connect via UPP & Loader");
     const current = live ? loader : null;
     if (owner !== current) {
       owner = current;
+      cbusClockOwner = null;
+      el("cbusScanTable").hidden = true;
+      set("cbusScanStatus","Load flash FAID before scanning.");
       el("liveAddress").value = fmt(profile()?.ramBase ?? 0);
       el("liveLength").value = 64;
       el("liveWidth").value = 1;
@@ -239,6 +244,7 @@ const shell = (() => {
       syncRegion();
       resetLiveResult();
     }
+    el("cbusScan").disabled = el("cbusRead").disabled || !cbusClockOwner || cbusClockOwner !== current;
     for (const key of ["liveRegion", "liveAddress", "liveLength", "liveWidth", "liveRefresh", "liveStart", "livePrev", "liveNext"])
       el(key).disabled = busy || !live;
     for (const button of document.querySelectorAll("#liveMap button, #liveRegisterRows button"))
@@ -269,24 +275,6 @@ const shell = (() => {
       ? "Estimated width: "+(count+1)+" bits (count + 1)" : "");
   };
   el("cbusCount").oninput();
-  el("cbusStatus").onclick = () => {
-    if (el("cbusStatus").disabled) return;
-    const current=loader;
-    return phoneAction("CBUS controller status",async()=>{
-      const registers=[
-        ["CONFIG",0x06010420],["COMMAND",0x06010422],
-        ["TIMING",0x06010430],["CLOCK CONFIG",0x06010034],["CLOCK CONTROL",0x06010036],
-      ];
-      const values=[];
-      for (const [label,address] of registers) {
-        const bytes=await current.readShell(address,2,true);
-        const value=(bytes[0]<<8)|bytes[1];
-        values.push(label+" 0x"+fmt(address)+": 0x"+fmt(value,4)+
-          (address===0x06010422 ? (value&0x400?" · READY":" · BUSY") : ""));
-      }
-      set("cbusResult",values.join("\n"));
-    });
-  };
   el("cbusRead").onclick = () => {
     if (el("cbusRead").disabled) return;
     const fields=["cbusDevice","cbusRegister","cbusCount"].map(el);
@@ -297,23 +285,85 @@ const shell = (() => {
     const [device,register,count]=fields.map(input=>input.valueAsNumber);
     return performCbusRead(device,register,count);
   };
-  el("uemRead").onclick=()=>performCbusRead(1,0x1a,15,{uem:true});
-  el("uemClockRead").onclick=()=>performCbusRead(1,0x1a,15,{uem:true,initializeClock:true});
-  el("uemUnlockRead").onclick=()=>performCbusRead(1,0x1a,15,{uem:true,initializeClock:true,loadFaid:true});
-  el("uemAdcRead").onclick=()=>{
-    const channel=el("uemAdcChannel").valueAsNumber;
-    if (!Number.isInteger(channel) || channel<0 || channel>13) {
-      set("cbusResult","Enter ADC channel 0–13.");
+  el("uemUnlockRead").onclick=()=>performCbusRead(1,0x1a,15,{loadFaid:true});
+  el("cbusScanStop").onclick=()=>{
+    cbusScanStopped = true;
+    el("cbusScanStop").disabled = true;
+  };
+  el("cbusScan").onclick=()=>{
+    if (el("cbusScan").disabled) return;
+    const countField=el("cbusCount");
+    const count=countField.valueAsNumber;
+    if (!Number.isInteger(count) || !countField.validity.valid) {
+      set("cbusScanStatus","Enter count code 0–31 before scanning.");
       return;
     }
-    return performCbusRead(1,0x1a,15,{initializeClock:true,adcChannel:channel});
+    const table=el("cbusScanTable");
+    const stop=el("cbusScanStop");
+    return phoneAction("CBUS device scan",async current=>{
+      cbusScanStopped=false;
+      const devices=8, registers=32, total=devices*registers;
+      table.tHead.replaceChildren();
+      const row=table.tHead.insertRow();
+      for (let i=0; i<=devices; i++) {
+        const cell=document.createElement("th");
+        cell.scope="col";
+        cell.textContent=i===0?"Register":"Device "+(i-1);
+        row.append(cell);
+      }
+      const body=table.tBodies[0];
+      body.replaceChildren();
+      const rows=Array.from({length:registers},(_,reg)=>{
+        const line=body.insertRow(), label=document.createElement("th");
+        label.scope="row";
+        label.textContent="0x"+fmt(reg,2);
+        line.append(label);
+        for (let dev=0; dev<devices; dev++) line.insertCell().textContent="—";
+        return line;
+      });
+      table.hidden=false;
+      stop.hidden=false;
+      stop.disabled=false;
+      let completed=0, timeouts=0;
+      const nonzero=new Set();
+      const report=state=>set("cbusScanStatus",state+" · "+completed+"/"+total+" reads · count code "+
+        count+" · "+timeouts+" timeouts · nonzero data: "+
+        ([...nonzero].map(dev=>"Device "+dev).join(", ") || "none")+" (zeros do not confirm a device).");
+      try {
+        report("Scanning");
+        for (let dev=0; dev<devices && !cbusScanStopped; dev++) {
+          for (let reg=0; reg<registers && !cbusScanStopped; reg++) {
+            const result=await current.readCbus(dev,reg,count);
+            const cell=rows[reg].cells[dev+1];
+            if (result.status===0) {
+              cell.textContent="0x"+fmt(result.value);
+              if (result.value!==0) nonzero.add(dev);
+            } else {
+              cell.textContent="Timeout";
+              cell.title=cbusTimeouts[result.status];
+              timeouts++;
+            }
+            completed++;
+            report("Scanning");
+          }
+        }
+        report(cbusScanStopped && completed<total?"Stopped":"Scan complete");
+      } catch (e) {
+        report("Scan failed: "+e.message);
+        throw e;
+      } finally {
+        stop.disabled=true;
+        stop.hidden=true;
+      }
+    });
   };
-  function performCbusRead(device,register,count,{uem=false,initializeClock=false,adcChannel=null,loadFaid=false}={}) {
+  const cbusTimeouts=[null,"Timeout before command (no request sent)","Timeout waiting for transfer",
+    "Timeout after ADC trigger"];
+  function performCbusRead(device,register,count,{loadFaid=false}={}) {
     if (el("cbusRead").disabled) return;
     const current=loader;
     return phoneAction("CBUS read",async()=>{
-      const prefix=adcChannel===null?"Device "+device+" · register 0x"+fmt(register,2)+" · count "+count:
-        "UEM ADC channel "+adcChannel;
+      const prefix="Device "+device+" · register 0x"+fmt(register,2)+" · count "+count;
       set("cbusResult",prefix+" · reading…");
       const setup=[];
       try {
@@ -324,10 +374,12 @@ const shell = (() => {
             "; ROM uploader returned 0x"+fmt(uploaded.romReturn)+" (acceptance not yet confirmed).");
           set("cbusResult",setup.join("\n")+"\nReading UEM…");
         }
-        const result=await current.readCbus(device,register,count,{initializeClock,adcChannel});
-        const message=["Raw data: 0x"+fmt(result.value),
-          "Timeout before command (no request sent)","Timeout waiting for transfer",
-          "Timeout after ADC trigger"][result.status];
+        const result=await current.readCbus(device,register,count,{initializeClock:loadFaid});
+        if (loadFaid && result.status!==1 && cbusClockOwner!==current) {
+          cbusClockOwner=current;
+          set("cbusScanStatus","Clock initialized. Scan devices is available.");
+        }
+        const message=result.status===0 ? "Raw data: 0x"+fmt(result.value) : cbusTimeouts[result.status];
         const lines=[prefix,...setup];
         if (result.status===0 && result.value===0)
           lines.push("Only zeros returned. Device response not confirmed.");
@@ -338,12 +390,10 @@ const shell = (() => {
           if (result.status===0 && !(result.commandAfterIssue&0x400))
             lines.push("Controller transitioned BUSY → READY.");
         }
-        if (uem && result.status===0 && result.value!==0) {
+        if (loadFaid && result.status===0 && result.value!==0) {
           const version=(result.value & 0xfc00)>>>10;
           lines.push("Version field (NHL4 mapping): 0x"+fmt(version,2));
         }
-        if (adcChannel!==null && result.status===0)
-          lines.push("ADC low 10 bits: "+(result.value & 0x3ff));
         set("cbusResult",lines.join("\n"));
       } catch (e) {
         set("cbusResult",[prefix,...setup,e.message].join("\n"));

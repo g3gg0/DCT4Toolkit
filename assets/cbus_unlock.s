@@ -27,8 +27,16 @@ copy:
     mov r2, #11
     mov r3, #0
     ldr r4, uploader
-    mov lr, pc
+    @ The ROM wrapper returns with Thumb POP {r5,pc}. On ARMv4T that
+    @ stays in Thumb state. Return to a Thumb landing pad, then use BX PC
+    @ to resume ARM at the following word boundary.
+    adr lr, rom_return + 1
     bx r4
+.thumb
+rom_return:
+    bx pc
+    nop
+.arm
     ldr r5, result_addr
     str r0, [r5]
     msr cpsr_c, r6

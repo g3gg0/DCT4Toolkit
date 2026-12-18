@@ -86,11 +86,13 @@ const tracePayloads = {
       "loadAddress": 196608,
       "length": 148,
       "offsets": {
-        "source": 104,
-        "result": 144
+        "source": 108,
+        "result": 144,
+        "uploader": 120,
+        "rom_return": 80
       },
-      "sha256": "29b4c4b08d03a331a2c849b567e29000077e509b78539ca4de8c666301a789a4",
-      "data": "R3hGwOktQfDhD2AA44YAwOEh8ADln0BM5Z9QTOOgIADn1AAC58UAAuKCIAHjUgAOGv//+uGgAAXl1RAN46AgC+OgMADln0Ao4aDgD+Ev/xTln1AY5YUAAOEh8AbovUHw46AAAeEv/x4BAAAsAAMAgAADAJAAhAAfAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
+      "sha256": "c2cc7b54eb40171bedf1c5903c50749c69990855bccae92aee8fd67a49e0a18e",
+      "data": "R3hGwOktQfDhD2AA44YAwOEh8ADln0BQ5Z9QUOOgIADn1AAC58UAAuKCIAHjUgAOGv//+uGgAAXl1RAN46AgC+OgMADln0As4o/gAeEv/xRHeEbA5Z9QGOWFAADhIfAG6L1B8OOgAAHhL/8eAQAALAADAIAAAwCQAIQAHwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=="
     },
     "cbus_read": {
       "loadAddress": 196608,

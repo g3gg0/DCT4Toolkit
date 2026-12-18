@@ -44,7 +44,7 @@ def build_assembly(run):
         return binary.read_bytes(), symbols
 
     for name, address, fields in (
-        ("cbus_unlock", 0x30000, ("source", "result")),
+        ("cbus_unlock", 0x30000, ("source", "result", "uploader", "rom_return")),
         ("cbus_read", 0x30000, ("arguments",)),
         ("mmio_reader", 0x30000, ("source", "destination", "end")),
         ("dma_delay_probe", 0x30000, ("params", "fiq_handler")),

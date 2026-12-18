@@ -555,19 +555,22 @@
             <section>
               <h2>CBUS</h2>
               <div class="toolbar">
-                <button id="cbusStatus" disabled>Controller status</button>
+                <button id="uemUnlockRead" disabled>Load flash FAID</button>
                 <label>Device <input id="cbusDevice" type="number" min="0" max="7" value="1"></label>
                 <label>Register <input id="cbusRegister" type="number" min="0" max="31" value="0"></label>
                 <label>Count code <input id="cbusCount" type="number" min="0" max="31" value="15"></label>
                 <button id="cbusRead" disabled>Read register</button>
-                <button id="uemRead" disabled>Read UEM version</button>
-                <button id="uemClockRead" disabled>Init CBUS clock + read UEM</button>
-                <button id="uemUnlockRead" disabled>Load flash FAID + read UEM</button>
-                <label>ADC channel <input id="uemAdcChannel" type="number" min="0" max="13" value="0"></label>
-                <button id="uemAdcRead" disabled>Sample UEM ADC</button>
+                <button id="cbusScan" disabled>Scan devices</button>
+                <button id="cbusScanStop" hidden disabled>Stop scan</button>
               </div>
               <small id="cbusWidth"></small>
               <pre id="cbusResult" role="status">Connect a UPP 1120 with the live shell.</pre>
+              <p id="cbusScanStatus" role="status">Load flash FAID before scanning.</p>
+              <table id="cbusScanTable" hidden>
+                <caption>CBUS register scan (raw data)</caption>
+                <thead></thead>
+                <tbody></tbody>
+              </table>
             </section>
           </div>
           <div data-view="cp" hidden>
