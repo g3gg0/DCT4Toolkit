@@ -21,3 +21,5 @@ destination:
     .word 0
 end:
     .word 0
+
+image_end:

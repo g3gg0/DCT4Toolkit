@@ -263,3 +263,5 @@ request: .word 0x0601010c
 uif: .word 0x06010400
 spi_data: .word 0x0601041c
 handler_address: .word fiq_handler
+
+image_end:

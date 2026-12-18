@@ -1,5 +1,5 @@
 /* UPP 1120, big-endian ARMv4T. One read per invocation.
- * Host patches 'probe' with UDF or an identification/presence MRC.
+ * The build substitutes the selected MRC and store at probe.
  * Presence tests replace the store after 'probe' with STR r2,[ip,#4].
  * No coprocessor writes; the UNDEF slot is restored before returning.
  */
@@ -44,4 +44,19 @@ unprivileged:
     mov r0, #1
     bx lr
 result_addr:
-    .word 0x30080
+    .word result
+result: .space 8
+image_end:
+
+@ Assemble all variants here so no ARM encodings are needed in the host.
+main_id:
+    mrc p15, 0, r0, c0, c0, 0
+    stmia ip, {r0,r2}
+cache_type:
+    mrc p15, 0, r0, c0, c0, 1
+    stmia ip, {r0,r2}
+.irp n,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+presence_\n:
+    mrc p\n, 0, r0, c0, c0, 0
+    str r2, [ip,#4]
+.endr

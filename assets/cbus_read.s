@@ -1,5 +1,5 @@
 /* UPP 1120 CBUS read. Big-endian, Thumb shell entry + ARM body.
- * Params/results at 0x30100: CFG, CMD, status, raw data, final CMD,
+ * Params/results at 0x30180: CFG, CMD, status, raw data, final CMD,
  * clock-init flag, CONFIG and COMMAND immediately after issue,
  * optional ADC trigger (zero means no trigger) (u32).
  */
@@ -97,6 +97,9 @@ done:
     mov r0, #1
     bx lr
 io: .word 0x06010420
-params: .word 0x30180
+params: .word arguments
 clock: .word 0x06010034
 adc_command: .word 0x239
+.org 0x180
+arguments: .space 36
+image_end:

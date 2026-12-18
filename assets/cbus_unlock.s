@@ -29,7 +29,7 @@ copy:
     ldr r4, uploader
     mov lr, pc
     bx r4
-    ldr r5, result
+    ldr r5, result_addr
     str r0, [r5]
     msr cpsr_c, r6
     ldmfd sp!, {r4-r8,lr}
@@ -37,5 +37,8 @@ copy:
     bx lr
 source: .word 0x0100002c
 buffer: .word 0x00030080
-result: .word 0x00030090
+result_addr: .word result
 uploader: .word 0x0084001f
+.org 0x90
+result: .space 4
+image_end:

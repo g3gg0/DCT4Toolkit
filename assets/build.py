@@ -15,7 +15,82 @@ PROFILES = (
 )
 
 
+def build_assembly(run):
+    """Link the UPP 1120 helpers and extract independent, unpadded RAM images."""
+    out = ROOT / "build" / "assembly"
+    out.mkdir(parents=True, exist_ok=True)
+    assets = {}
+    assembled = set()
+
+    def image(data, address, **offsets):
+        if not data or any(not 0 <= off < len(data) for off in offsets.values()):
+            raise ValueError(f"Invalid RAM image or patch offsets: {offsets}")
+        return dict(loadAddress=address, length=len(data), offsets=offsets,
+                    sha256=hashlib.sha256(data).hexdigest(),
+                    data=base64.b64encode(data).decode("ascii"))
+
+    def assemble(name, address, *args):
+        assembled.add(name)
+        stem = name + ("_pair" if args and args[-1] == "pair=1" else "")
+        obj, elf, binary = (out / (stem + ext) for ext in (".o", ".elf", ".bin"))
+        run("as", "-mcpu=arm7tdmi", "-EB", *args, "-o", obj, name + ".s")
+        run("ld", "-EB", "-Ttext", hex(address), "-e", hex(address), "-o", elf, obj)
+        run("objcopy", "-O", "binary", "-j", ".text", elf, binary)
+        symbols = {}
+        for line in run("nm", "--defined-only", elf).splitlines():
+            fields = line.split()
+            if len(fields) == 3 and fields[1].lower() == "t":
+                symbols[fields[2]] = int(fields[0], 16) - address
+        return binary.read_bytes(), symbols
+
+    for name, address, fields in (
+        ("cbus_unlock", 0x30000, ("source", "result")),
+        ("cbus_read", 0x30000, ("arguments",)),
+        ("mmio_reader", 0x30000, ("source", "destination", "end")),
+        ("dma_delay_probe", 0x30000, ("params", "fiq_handler")),
+        ("trace_entry", 0x3200, ("flags", "registers")),
+        ("trace_marker", 0x3400, ("hold",)),
+    ):
+        data, sym = assemble(name, address)
+        assets[name] = image(data[:sym["image_end"]], address, **{k: sym[k] for k in fields})
+
+    for pair in (0, 1):
+        data, sym = assemble("trace_slot", 0x3400, "--defsym", f"pair={pair}")
+        if sym["hold"] - sym["slot"] != 2 * (pair + 1):
+            raise ValueError("Invalid trace opcode slot")
+        assets["trace_pair" if pair else "trace_slot"] = image(
+            data[:sym["image_end"]], 0x3400, slot=sym["slot"], hold=sym["hold"], input_r7=sym["input_r7"])
+
+    for name in ("ram_probes", "branch_probes"):
+        data, sym = assemble(name, 0x3400)
+        probes = {}
+        for label, start in sorted(sym.items(), key=lambda item: item[1]):
+            if label.startswith("probe_"):
+                key = label[6:]
+                fields = {"branch": sym["branch_" + key] - start} if name == "branch_probes" else {}
+                probes[key.replace("_", " ")] = image(data[start:sym["end_" + key]], 0x3400, **fields)
+        assets[name] = probes
+
+    data, sym = assemble("cp_ident", 0x30000)
+    variants = {}
+    for key in ["self_test", "main_id", "cache_type", *(f"presence_{n}" for n in range(16))]:
+        code = bytearray(data[:sym["image_end"]])
+        if key != "self_test":
+            pos = sym[key]
+            code[sym["probe"]:sym["probe"] + 8] = data[pos:pos + 8]
+        variants[key] = image(code, 0x30000, result=sym["result"])
+    assets["cp_ident"] = variants
+    missing = {src.stem for src in ROOT.glob("*.s")} - assembled
+    if missing:
+        raise ValueError(f"Unregistered assembly sources: {sorted(missing)}")
+    return assets
+
+
 def build(prefix, legacy_cc1=False):
+    bundled = ROOT.parents[3] / "nokia/TriX/tools/arm"
+    if legacy_cc1 and not prefix and (bundled / "cc1.exe").is_file():
+        prefix = str(bundled) + "/"
+
     def run(tool, *args):
         executable = shutil.which(prefix + tool)
         if not executable:
@@ -96,7 +171,7 @@ def build(prefix, legacy_cc1=False):
             },
         }
         print(f"{name}: {len(data)} bytes at 0x{address:08X}, entry 0x{entry:08X}")
-    bundle = {"formatVersion": 1, "payloads": outputs}
+    bundle = {"formatVersion": 1, "payloads": outputs, "assembly": build_assembly(run)}
     encoded = json.dumps(bundle, indent=2) + "\n"
     (ROOT / "payloads.json").write_text(encoded, encoding="ascii")
     (ROOT / "payloads.js").write_text(

@@ -1,16 +1,37 @@
-# Timer trace payload package
+# Twister Studio RAM assets
 
-The C sources and headers are copied from this project's historical TriX
-`projects/timer_trace` and `projects/shared` directories. The local timer source
-adds comments on timing calibration. Its executable code is unchanged.
-No LCD implementation is needed: the timer payload only includes its header.
+Run `make` here to regenerate both `payloads.js` and `payloads.json`.
+In the Windows checkout the bundled TriX Make can be invoked directly
+with `../../../../nokia/TriX/tools/arm/make.exe`. The Makefile selects
+the bundled ARM frontend on Windows when available. To choose another
+toolchain, pass `TOOLCHAIN=arm-none-eabi-`.
 
-Build from this directory with GNU Make, Python 3, and an ARM GCC/binutils
-toolchain:
+## Assembly images
 
-```
-make TOOLCHAIN=arm-none-eabi-
-```
+The top-level `assembly` object contains UPP 1120 big-endian ARMv4T
+images. Each leaf holds base64 `data`, byte `length`, `sha256`,
+`loadAddress` and symbol-relative byte `offsets`. The assembler and
+linker resolve literals and branches before packaging. The browser
+loads the generated script before trix.js. Node uses the matching JSON.
+
+* `mmio_reader`, `cbus_read` and `cbus_unlock` include their scratch slots.
+* `cp_ident` contains the exception test, ID reads and 16 presence variants.
+* `trace_entry` accepts flags and a register frame. `trace_marker` contains
+  the full 192-instruction calibration sequence.
+* `ram_probes` and `branch_probes` contain complete snippets including
+  terminal loops. Each probe must be position-independent within its slice.
+* `trace_slot` and `trace_pair` provide NOP controls for logged instructions.
+  The measured run replaces only the selected halfword(s) and R7 input.
+* `dma_delay_probe` is packaged for offline use. It has no new UI action.
+
+Add new top-level .s files to build_assembly in build.py. The build rejects
+unregistered sources. Keep the trace_entry frame layout in sync with the
+on-device batch consumer in timer_trace/timer_trace.c.
+
+## Timer profiles
+
+The local ASIC2 timer implementation and legacy ASIC11/TIKU versions
+are based on TriX. The profiles are under `payloads`.
 
 Alternatively, run `python build.py --toolchain arm-none-eabi-`. An empty
 toolchain prefix uses `gcc`, `ld`, `nm`, and `objcopy` from PATH, as in the
@@ -41,7 +62,7 @@ control addresses, entry point (Thumb bit included), and configuration symbols.
 The HTML loads the JavaScript directly, including from `file://`; JSON is
 provided for other consumers. The manifest also includes the relocatable
 object with its own length and SHA-256. Rebuild both bundles after changing
-the C sources.
+the C or assembly sources.
 
 Profiles reproduce TriX's ASIC2/ASIC11 big-endian RAM layout and TIKU
 little-endian layout. They are build profiles, not confirmation that a
