@@ -331,7 +331,12 @@ const timerTrace = (() => {
       byTarget.get(pc).push({before:hit.ref.values,after:hit.values});
     }
     const results=[...byTarget].flatMap(([pc,pairs])=>
-      instructionProfile.analyzeTrace(pairs).map(result=>({...result,pc})));
+      instructionProfile.analyzeTrace(pairs).map(result=>{
+        const [registers]=instructionProfile.analyzeTrace(pairs,{registersOnly:true});
+        const registerOnly=registers.candidates.filter(candidate=>!result.candidates.includes(candidate));
+        return {...result,pc,registerOnly,candidates:result.candidates.length ?
+          result.candidates : registerOnly};
+      }));
     const candidates=[...new Set(results.flatMap(result=>result.candidates))];
     const mnemonics=new Set(candidates.map(candidate=>candidate.split(" ")[0]));
     const opcode=results.every(result=>result.candidates.length) && mnemonics.size===1
@@ -340,19 +345,20 @@ const timerTrace = (() => {
     const summary=candidates.length===1?"Candidate: "+candidates[0]:
       candidates.length>1?candidates.length+" candidates":"No instruction identified";
     const text="Analyze · "+outgoing.size+" comparable successor captures\n"+
-      "Candidates for the instruction at this address, not a decoded opcode. Separate replays may span multiple instructions; memory effects are not measured.\n"+
-      results.map(({from,pc,count,changed,candidates})=>{
+      "Thumb reference model, not a decoded opcode or a target architecture claim. No bytes read. Separate replays may span multiple instructions; memory effects are not measured.\n"+
+      results.map(({from,pc,count,changed,candidates,registerOnly})=>{
         const effects=changed.map(i=>names[i]).join(", ") || "none";
         const match=candidates.slice(0,8).join(" / ");
         const missing=pc===((from+2)>>>0) && !changed.length ?
           "No observable effect; cannot distinguish a no-op from a store or unchanged result." :
           "No match in the modeled Thumb instructions.";
         return fmt(from)+" → "+fmt(pc)+" · "+count+" pairs · register/flag changes: "+effects+
-          "\n"+(match?"Candidates: "+match+(candidates.length>8?" / +"+(candidates.length-8)+" more":""):missing);
+          "\n"+(match?"Candidates: "+match+(candidates.length>8?" / +"+(candidates.length-8)+" more":""):missing)+
+          (registerOnly.length?"\nMatches without assuming Thumb flags or PC stride: "+registerOnly.join(" / "):"");
       }).join("\n\n");
     return {opcode,summary,text};
   }
-  async function showSingleProfile(pc, frame, analysis) {
+  function showSingleProfile(pc, frame, analysis) {
     if (busy) return;
     const panel=el("singleProfile"), input=el("singleHex"), raw=el("singleRaw");
     const save=el("singleSave"), stop=el("singleStop");
@@ -361,9 +367,9 @@ const timerTrace = (() => {
     raw.open=false;
     save.disabled=true;
     input.value="";
-    set("singleTitle","Profile 0x"+fmt(pc));
+    set("singleTitle","Behavior at 0x"+fmt(pc));
     set("singleTiming","Trace: DMA "+frame.c[4]+" · delay "+frame.delay+
-      " · "+analysis.summary+" · RAM replay uses independent calibration");
+      " · "+analysis.summary);
     set("singleResult",analysis.text);
     el("singleClose").onclick=()=>{panel.hidden=true;};
     const measure=()=>{
@@ -426,28 +432,6 @@ const timerTrace = (() => {
     };
     el("singleRun").onclick=measure;
     panel.scrollIntoView?.({block:"nearest"});
-    // Only the debugger's test-code RAM has a trusted byte source here.
-    // Never use an inferred mnemonic or a ROM data-window read as an opcode.
-    const current=hardwareSession();
-    if (!current || pc < 0x3400 || pc >= 0x3500) return;
-    set("singleResult","Reading test-RAM opcode at 0x"+fmt(pc)+"…");
-    let hex;
-    await run("Read test-RAM opcode",async()=>{
-      try {
-        const bytes=await current.readShell(pc,2);
-        if (bytes.length!==2) throw Error("Incomplete opcode read");
-        const word=new DataView(bytes.buffer,bytes.byteOffset,2).getUint16(0);
-        Loader.profileInputs(word,-1);
-        hex=fmt(word,4);
-      } catch(e) {
-        if (el("singleRun").onclick===measure && !panel.hidden)
-          set("singleResult",analysis.text+"\n\nRAM measurement not started: "+e.message);
-      }
-    });
-    if (!hex || busy || hardwareSession()!==current || panel.hidden ||
-        el("singleRun").onclick!==measure || input.value) return;
-    input.value=hex;
-    return measure();
   }
   el("opGo").onclick = () => {
     const current = hardwareSession();
