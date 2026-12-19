@@ -1,0 +1,42 @@
+name: DCT4Toolkit GitHub Pages
+
+on:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Stage static frontend
+        run: |
+          site="$RUNNER_TEMP/dct4-site"
+          install -D index.html "$site/index.html"
+          sed -nE 's/.*(src|href)="([^"]+)".*/\2/p' index.html | while IFS= read -r asset; do
+            install -D "$asset" "$site/$asset"
+          done
+
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/dct4-site
+
+      - uses: actions/deploy-pages@v4
+        id: deployment

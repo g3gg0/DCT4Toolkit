@@ -2,6 +2,9 @@
 
 ## Local WebUSB
 
+Open [Twister Studio on GitHub Pages](https://g3gg0.github.io/DCT4Toolkit/)
+in Edge or Chrome to connect to a UFS2 attached to your computer.
+
 Open [index.html](index.html) directly from a checkout in Edge or Chrome.
 Use **Connect** for the local UFS2. The browser reads the bundled scripts
 and [assets](assets/README.md) from disk. No installation or server is required.
