@@ -8,6 +8,7 @@ header,.bar{background:#1d2127;border-bottom:1px solid var(--line);padding:0 16p
 .brand b{color:#8ba3bc;font-weight:500}.right,h2 span{margin-left:auto}
 nav{height:100%;gap:2px}nav button{background:none;border:none;height:100%;border-radius:0;color:#aab7c6;padding:0 17px;border-bottom:2px solid transparent}
 nav .active{color:var(--blue);background:#263441;border-color:#4db1ff}
+nav button:active{transform:none}
 button,select,input[type=search]{border:1px solid #404954;border-radius:4px;background:#2b3139;color:var(--text);font:inherit;font-weight:500;min-height:32px;padding:6px 11px}
 button{cursor:pointer;justify-content:center;white-space:nowrap}
 button:not(:disabled):hover{background:#364350;border-color:#619ac5}
