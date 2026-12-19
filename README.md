@@ -8,15 +8,36 @@ and [assets](assets/README.md) from disk. No installation or server is required.
 
 ## Shared phone
 
-Build the image from the root of this repository with
-`docker build -t twister-studio .` or use the Compose helper below.
 The container starts Node.js and serves the phone-only UI at both
 `/` and `/index.html`. Use **Take over** to control the server's UFS2.
-Both modes use the same
-Twister protocol, FIA catalogs, Loader, assembly assets and phone panels.
-There is one physical handset per server. Run one server process per device.
+Both modes use the same Twister protocol, FIA catalogs, Loader, assembly
+assets and phone panels. Run one server process per device.
 
-## Start on a Linux Docker host
+## Run the published image
+
+[GitHub Actions](https://github.com/g3gg0/DCT4Toolkit/actions/workflows/container.yml)
+builds and tests Linux AMD64 and ARM64 on each push to `master`. Both
+architectures share `ghcr.io/g3gg0/dct4toolkit:latest`. For reproducible
+deployments, use `sha-<full commit SHA>` in place of `latest`.
+
+On Linux, use `lsusb -d 0888:5508` to find the bus and device numbers.
+Replace the example USB path with your device. If the package is private,
+sign in to GHCR first with an account that can read the package.
+
+```sh
+docker pull ghcr.io/g3gg0/dct4toolkit:latest
+UFS_DEVICE=/dev/bus/usb/001/004
+docker run -d --name DCT4Toolkit --restart unless-stopped --init \
+  --read-only --cap-drop ALL --security-opt no-new-privileges:true \
+  --device "$UFS_DEVICE:$UFS_DEVICE:rw" --env UFS_DEVICE="$UFS_DEVICE" \
+  --group-add "$(stat -c %g "$UFS_DEVICE")" \
+  -p 127.0.0.1:8080:8080 ghcr.io/g3gg0/dct4toolkit:latest
+```
+
+Open [http://127.0.0.1:8080](http://127.0.0.1:8080). The server has no
+login. Restrict network access to people who may operate the handset.
+
+## Build locally with Compose
 
 Use Docker Engine with Compose v2 and `lsusb` (usbutils). Run from
 the repository root as a regular user with Docker access. Plug in one UFS2.
