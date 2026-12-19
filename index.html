@@ -757,6 +757,21 @@
                     <div id="executeForms" tabindex="0" aria-label="Thumb instruction forms"></div>
                   </div>
                 </div>
+                <div class="execute-payload" id="executePayloadPanel" role="region" aria-label="Assembled payload">
+                  <div class="execute-tools">
+                    <strong>Payload</strong>
+                    <span id="executeSize"></span>
+                    <span>Code at <code id="executeOrigin"></code></span>
+                    <span>Wrapper at <code id="executeBase"></code></span>
+                    <label class="toggle"><input id="executeFull" type="checkbox"> Include wrapper and R0–R7</label>
+                  </div>
+                  <pre id="executePayload" tabindex="0" aria-label="Big-endian RAM bytes"></pre>
+                  <div class="execute-tools">
+                    <span>Entry SP <code id="executeSP"></code></span>
+                    <button id="executeMeasure" data-icon="pulse" disabled title="Run MOV R0, SP and BX LR through the same wrapper">Measure SP</button>
+                    <small id="executeSPStatus" role="status"></small>
+                  </div>
+                </div>
                 <div class="execute-tools">
                   <button id="executeGo" class="primary" data-icon="play" disabled>Execute</button>
                   <span id="executeStatus" role="status" aria-live="polite"></span>

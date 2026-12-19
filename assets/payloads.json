@@ -111,7 +111,15 @@
         "completed": 128
       },
       "sha256": "6f51cb5ef92e6076e15a6aabd85fbab215e28658ae87506c1036fcaf7cfd7557",
-      "data": "tfBGREZNRlZGX7TwTwrPf2g/sIHwAPg2sAFGvE8Hx39GYGA4IAFgeLzwRqBGqUayRru88LwBRwAAAwBAAAMAYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+      "data": "tfBGREZNRlZGX7TwTwrPf2g/sIHwAPg2sAFGvE8Hx39GYGA4IAFgeLzwRqBGqUayRru88LwBRwAAAwBAAAMAYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+      "stackBytes": 40,
+      "stackProbe": {
+        "loadAddress": 196740,
+        "length": 4,
+        "offsets": {},
+        "sha256": "bc4d9b63d150ccdc4a17a5e2aa9a55f17408631ef71ebe46d68b6a015c0c9959",
+        "data": "RmhHcA=="
+      }
     },
     "mmio_reader": {
       "loadAddress": 196608,

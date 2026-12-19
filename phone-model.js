@@ -11,6 +11,25 @@ const phoneModel = (() => {
     return bytes;
   }
 
+  // The Execute preview and the USB write must use the same big-endian RAM image.
+  function thumbImage(code, registers)
+  {
+    if (!(code instanceof Uint8Array) || code.length < 2 || code.length > 1024 || code.length % 2)
+      throw Error("Expected 2–1024 bytes of Thumb machine code");
+    const word = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
+    if (!Array.isArray(registers) || registers.length !== 8 || !registers.every(word))
+      throw Error("Expected eight unsigned 32-bit register values");
+
+    const asset = assembly.thumb_execute;
+    const { offsets } = asset;
+    const image = new Uint8Array(asset.length + code.length);
+    image.set(asmImage(asset));
+    image.set(code, asset.length);
+    const input = new DataView(image.buffer);
+    registers.forEach((value, i) => input.setUint32(offsets.inputs + 4 * i, value));
+    return image;
+  }
+
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   function validateTraceStart(start, repeats) {
     if (!Number.isInteger(start) || start < 0 || start > 0xfffffffe || (start & 1) ||
@@ -49,6 +68,6 @@ const phoneModel = (() => {
     }
     static guidedProbe = Object.freeze({start:0x3500,end:0x3600,markerBase:0xa5c10000});
   }
-  return { fmt, assetBundle, assembly, asmImage, pause, validateTraceStart, PhoneModel };
+  return { fmt, assetBundle, assembly, asmImage, thumbImage, pause, validateTraceStart, PhoneModel };
 })();
 if (typeof module !== "undefined") module.exports = phoneModel;

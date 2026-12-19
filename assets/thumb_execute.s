@@ -11,9 +11,12 @@ entry:
     ldr r7, =inputs
     ldmia r7!, {r0-r6}
     ldr r7, [r7]
-    sub sp, #4
+    @ Five saved words, four high registers and one alignment word.
+    .equ padding, 4
+    .equ stack_bytes, (5 + 4) * 4 + padding
+    sub sp, #padding
     bl snippet
-    add sp, #4
+    add sp, #padding
 
     mov r12, r7
     ldr r7, =outputs
@@ -43,3 +46,7 @@ completed:
     .align 2
 snippet:
 image_end:
+    @ Separate diagnostic snippet, loaded in place of user code on request.
+    mov r0, sp
+    bx lr
+probe_end:

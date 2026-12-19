@@ -41,6 +41,8 @@ def build_assembly(run):
             fields = line.split()
             if len(fields) == 3 and fields[1].lower() == "t":
                 symbols[fields[2]] = int(fields[0], 16) - address
+            elif len(fields) == 3 and fields[1].lower() == "a" and fields[2] == "stack_bytes":
+                symbols[fields[2]] = int(fields[0], 16)
         return binary.read_bytes(), symbols
 
     for name, address, fields in (
@@ -54,6 +56,12 @@ def build_assembly(run):
     ):
         data, sym = assemble(name, address)
         assets[name] = image(data[:sym["image_end"]], address, **{k: sym[k] for k in fields})
+
+        if name == "thumb_execute":
+            if sym["snippet"] != sym["image_end"]:
+                raise ValueError("Thumb snippet must follow the wrapper")
+            assets[name]["stackBytes"] = sym["stack_bytes"]
+            assets[name]["stackProbe"] = image(data[sym["snippet"]:sym["probe_end"]], address + sym["snippet"])
 
     for pair in (0, 1):
         data, sym = assemble("trace_slot", 0x3400, "--defsym", f"pair={pair}")

@@ -93,7 +93,7 @@ const thumbHelp = (() =>
     return { lookup, search };
 })();
 
-function attachExecuteHelp(source, origin)
+function attachExecuteHelp(source, origin, onListing)
 {
     const lines = el("executeLines");
     const build = el("executeBuild");
@@ -120,6 +120,7 @@ function attachExecuteHelp(source, origin)
 
         // A label and an instruction can share a line. Prefer the instruction.
         const statement = listing.statements.findLast(item => item.line === line);
+        onListing(listing, statement);
         const { syntax, hint } = thumbHelp.lookup(statement);
         el("executeSyntax").textContent = syntax;
         el("executeHint").textContent = hint;
@@ -197,10 +198,18 @@ function attachExecuteHelp(source, origin)
     el("executeReferenceButton").onclick = () => toggle(reference);
     search.addEventListener("input", showResults);
     source.addEventListener("input", updateSource);
-    source.addEventListener("focus", () =>
+    function revealPreview()
     {
-        el("executeHint").scrollIntoView?.({ block: "nearest" });
-    });
+        if ((guide.hidden) && (reference.hidden))
+        {
+            const panel = el("executePayloadPanel");
+            const fits = panel.getBoundingClientRect().bottom - source.getBoundingClientRect().top <= el("content").clientHeight;
+            const target = fits ? panel : el("executeHint");
+            target.scrollIntoView?.({ block: "nearest" });
+        }
+    }
+    source.addEventListener("click", revealPreview);
+    source.addEventListener("input", revealPreview);
     source.addEventListener("scroll", () =>
     {
         lines.scrollTop = source.scrollTop;

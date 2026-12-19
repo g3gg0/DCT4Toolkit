@@ -70,3 +70,28 @@ test("invalid or unfinished source retains help without a stale encoding", () =>
     assert.match(thumbHelp.lookup(listing.statements[1]).hint, /SUB Rd, val/);
     assert.match(thumbListing("BLX R3", origin).error, /unavailable/);
 });
+
+test("payload preview places the wrapper, big-endian inputs and assembled Thumb bytes at their RAM offsets", () =>
+{
+    const { thumbImage, asmImage } = require("../phone-model.js");
+    const registers = [0x87654321, 1, 2, 3, 4, 5, 6, 0x23456789];
+    const code = Uint8Array.from(thumbListing("MOV R0, #7", origin).bytes);
+    const image = thumbImage(code, registers);
+    assert.deepEqual(Array.from(image.slice(origin - stub.loadAddress)), [0x20, 7, 0x47, 0x70]);
+    const view = new DataView(image.buffer);
+    for (const [index, value] of registers.entries())
+    {
+        assert.equal(view.getUint32(stub.offsets.inputs + 4 * index), value);
+    }
+    assert.equal(view.getUint32(stub.offsets.completed), 0);
+    assert.deepEqual(image.slice(0, stub.offsets.inputs), asmImage(stub).slice(0, stub.offsets.inputs));
+    assert.deepEqual(thumbImage(code, Array(8).fill(0)).slice(0, stub.length), asmImage(stub));
+});
+
+test("SP measurement uses a separate return-only probe at the same snippet address", () =>
+{
+    const { asmImage } = require("../phone-model.js");
+    assert.equal(stub.stackBytes, 40);
+    assert.equal(stub.stackProbe.loadAddress, origin);
+    assert.deepEqual(asmImage(stub.stackProbe), Uint8Array.from(thumbListing("MOV R0, SP", origin).bytes));
+});

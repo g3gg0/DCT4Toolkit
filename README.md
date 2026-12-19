@@ -133,6 +133,17 @@ arrow keys to see its operand form and description. When the snippet assembles,
 the help box shows the RAM address and encoded bytes for that line. The byte
 count includes the automatic return. Editing never sends code to the phone.
 
+**Payload** shows the big-endian bytes starting at the snippet address
+(0x00030084) and highlights the current line. **Include wrapper and R0–R7**
+shows the whole RAM upload starting at 0x00030000, including the initial
+register values. Both addresses come from the linked wrapper.
+
+The wrapper saves nine words and reserves four bytes for alignment, so the
+entry SP is the shell's SP minus 0x28. **Measure SP** runs a separate
+two-instruction snippet in the same wrapper. It copies SP into R0 and returns
+without running the editor contents or replacing the displayed register
+results. The measurement belongs to the current shell session.
+
 **Quick guide** explains ARMada notation, flags, labels, data and the return
 convention. **Reference** searches Thumb forms and directives by mnemonic,
 syntax or description. Both are available below the editor in local and server mode.

@@ -298,6 +298,32 @@ nav{min-width:0;overflow-x:auto}
 #executeForms > * { padding: 6px 10px 6px 0; border-top: 1px solid var(--line); }
 #executeForms code { line-height: 1.5; }
 #executeStatus { overflow-wrap: anywhere; }
+.execute-payload
+{
+    background: #1d232b;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    min-width: 0;
+}
+.execute-payload .execute-tools { padding: 6px 12px; color: var(--dim); font-size: 12px; }
+.execute-payload strong { color: var(--text); font-size: 13px; }
+.execute-payload code, #executeSize { color: var(--blue); font: 13px var(--mono); }
+.execute-payload .toggle { margin-left: auto; font-weight: 400; }
+#executePayload
+{
+    position: relative;
+    white-space: pre;
+    max-height: 12em;
+    padding: 6px 12px;
+    border-block: 1px solid var(--line);
+    color: #cfe2f5;
+    background: #141a20;
+}
+#executePayload span { color: #839db8; }
+#executePayload mark { color: #e3f5ff; background: #245d85; border-radius: 2px; }
+#executePayload.bad { color: #ffb36b; white-space: pre-wrap; }
+#executeMeasure { min-height: 25px; padding: 3px 9px; font-size: 12px; }
+#executeSPStatus { margin-left: 0; }
 @media (max-height: 860px)
 {
     .execute-registers { padding-block: 9px; }

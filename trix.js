@@ -1,5 +1,5 @@
 "use strict";
-const { fmt, assetBundle, assembly, asmImage, pause, validateTraceStart, PhoneModel } =
+const { fmt, assetBundle, assembly, asmImage, thumbImage, pause, validateTraceStart, PhoneModel } =
   typeof module === "undefined" ? phoneModel : require("./phone-model.js");
 function parseFIAHeader(buffer) {
   const view = new DataView(buffer);
@@ -130,19 +130,8 @@ class Loader extends PhoneModel {
   async executeThumb(code, registers, stopped = () => false) {
     if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
       throw Error("Execute requires the live UPP 1120 shell");
-    if (!(code instanceof Uint8Array) || code.length < 2 || code.length > 1024 || code.length % 2)
-      throw Error("Expected 2–1024 bytes of Thumb machine code");
-    const word = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
-    if (!Array.isArray(registers) || registers.length !== 8 || !registers.every(word))
-      throw Error("Expected eight unsigned 32-bit register values");
-
-    const asset = assembly.thumb_execute;
-    const { loadAddress: address, offsets } = asset;
-    const image = new Uint8Array(asset.length + code.length);
-    image.set(asmImage(asset));
-    image.set(code, asset.length);
-    const input = new DataView(image.buffer);
-    registers.forEach((value, i) => input.setUint32(offsets.inputs + 4 * i, value));
+    const { loadAddress: address, offsets } = assembly.thumb_execute;
+    const image = thumbImage(code, registers);
 
     const write = async (start, bytes) => {
       for (let offset = 0; offset < bytes.length; offset += 256) {
