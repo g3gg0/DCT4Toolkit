@@ -95,6 +95,10 @@ class Phone {
     };
     const progress = message => emit("progress", [message]);
     switch (action) {
+      case "executeThumb":
+        if (!Array.isArray(args.code) || !args.code.every(byte => uint(byte) && byte <= 255))
+          throw Error("Invalid Thumb machine code");
+        return l.executeThumb(Uint8Array.from(args.code),args.registers,stopped);
       case "memory":
         return Array.from(await l.readShell(args.address,args.length,args.halfwords === true));
       case "uem":

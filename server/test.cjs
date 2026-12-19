@@ -36,6 +36,23 @@ test("anonymous session cookie, WebSocket origin and phone-only routes", async t
   assert.equal(await reload.text(),page);
   assert.match(page,/Take over/);
   assert.match(page,/Initialize \+ load shell/);
+  assert.match(page, /data-shell="execute"/);
+  const vm = require("node:vm");
+  const stub = require("../assets/payloads.json").assembly.thumb_execute;
+  const browser = vm.createContext({
+    source: page.match(/<textarea id="executeSource"[^>]*>([\s\S]*?)<\/textarea>/)[1],
+    origin: stub.loadAddress + stub.length,
+  });
+  for (const [, path] of page.matchAll(/src="(\/(?:armada\/[^"]+|thumb-assembler\.js))"/g)) {
+    const script = await fetch(url+path);
+    assert.equal(script.status,200);
+    assert.match(script.headers.get("content-type"),/javascript/);
+    vm.runInContext(await script.text(),browser,{filename:path});
+  }
+  assert.equal(Buffer.from(vm.runInContext("thumbAssembler(source, origin)",browser)).toString("hex"),
+    "4902220318403a01d1fc4770000000104770");
+  assert.throws(()=>vm.runInContext('thumbAssembler("BL @missing", origin)',browser),/Unresolved symbol/);
+  assert.throws(()=>vm.runInContext('thumbAssembler(".ALIGN 80000000", origin)',browser),/exceeds 1024 bytes/);
   assert.doesNotMatch(page,/FTDI|Box commands|navigator.usb|ufs\.js|trix\.js/i);
   for (const resource of ["/users.json","/ufs.js","/trix.js","/catalog.js","/server.cjs"])
     assert.equal((await fetch(url+resource)).status,404);
@@ -91,6 +108,10 @@ test("two browsers, exclusive boot, A0/A1 and private memory result over real so
   const count=usb.frames.length;
   for (const action of ["control","exchange","init","open","constructor","close"])
     assert.equal((await a.call(lease,action)).type,"error");
+  const snippet = {code:[0x47,0x70],registers:Array(8).fill(0)};
+  assert.match((await b.call(lease,"executeThumb",snippet)).error,/Take over/);
+  assert.match((await a.call(lease,"executeThumb",{...snippet,code:[256,0]})).error,/Invalid Thumb/);
+  assert.match((await a.call(lease,"executeThumb",{...snippet,registers:[0]})).error,/eight unsigned/);
   assert.equal(usb.frames.length,count);
   assert.deepEqual((await a.call(lease,"memory",{address:0,length:4})).result,[1,2,3,4]);
   now=120000;
@@ -112,6 +133,64 @@ test("two browsers, exclusive boot, A0/A1 and private memory result over real so
   const next=await b.wait(m=>m.lease);
   assert.notEqual(next.lease,lease);
   assert.match((await b.call(next.lease,"memory")).error,/UPP ID/);
+});
+
+test("Thumb execution verifies RAM, captures eight words and restores scratch", async()=>{
+  const {Loader} = require("../trix.js");
+  const asset = require("../assets/payloads.json").assembly.thumb_execute;
+  const loader = new Loader({},()=>{});
+  loader.asic = 0x1120;
+  loader.confirmed.push({}, {name:"u_shell_v5.fia",kind:"shell",body:[1]});
+  const code = Uint8Array.of(0x1c,0x40,0x47,0x70);
+  const input = [41,1,2,3,4,5,6,0x87654321];
+  const output = [42,...input.slice(1)];
+  const ram = new Uint8Array(asset.length + code.length).fill(0xa5);
+  const saved = ram.slice();
+  const view = new DataView(ram.buffer);
+  let reply, handshake, corrupt = false, didExecute = false;
+
+  loader.wait = async()=>{};
+  loader.packet = async frame=>{
+    const op = frame[5];
+    const address = Buffer.from(frame.slice(6,10)).readUInt32BE();
+    const offset = address - asset.loadAddress;
+    handshake = true;
+    if (op === 0x30) {
+      const length = (frame[10] << 8) | frame[11];
+      const bytes = ram.slice(offset,offset+length);
+      const sum = bytes.reduce((total,byte)=>total+byte,0) & 0xffff;
+      reply = [...bytes,sum >> 8,sum & 0xff];
+    } else if (op === 0x32) {
+      ram.set(frame.slice(12,-1),offset);
+      if (corrupt && ram[0] !== saved[0]) ram[0] ^= 1;
+      reply = [0x55];
+    } else {
+      assert.equal(op,0x31);
+      assert.equal(offset,1);
+      assert.deepEqual(ram.slice(asset.length),code);
+      assert.deepEqual(input.map((_,i)=>view.getUint32(asset.offsets.inputs+4*i)),input);
+      assert.equal(view.getUint32(asset.offsets.completed),0);
+      output.forEach((value,i)=>view.setUint32(asset.offsets.outputs+4*i,value));
+      view.setUint32(asset.offsets.completed,1);
+      didExecute = true;
+      reply = [0x55];
+    }
+  };
+  loader.receive = async()=>{
+    if (!handshake) return reply;
+    handshake = false;
+    return [0];
+  };
+
+  assert.deepEqual(await loader.executeThumb(code,input),output);
+  assert.equal(didExecute,true);
+  assert.deepEqual(ram,saved);
+
+  corrupt = true;
+  didExecute = false;
+  await assert.rejects(loader.executeThumb(code,input),/RAM verification failed/);
+  assert.equal(didExecute,false);
+  assert.deepEqual(ram,saved);
 });
 
 test("five-minute deadline cancels a trace, drains USB, rejects stale commands", async()=>{

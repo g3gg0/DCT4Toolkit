@@ -134,6 +134,9 @@ class RemoteLoader {
   async readShell(address,length,halfwords) {
     return Uint8Array.from(await this.request("memory",{address,length,halfwords}));
   }
+  executeThumb(code, registers) {
+    return this.request("executeThumb",{code:Array.from(code),registers});
+  }
   unlockCbusFromFlash() { return this.request("uem"); }
   readCbus(device,register,count,{initializeClock=false,adcChannel=null}={}) {
     return this.request("cbus",{device,register,count,initializeClock,adcChannel});

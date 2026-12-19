@@ -114,6 +114,7 @@
           <button data-shell="cbus" data-icon="chip">CBUS</button>
           <button data-shell="cp" data-icon="chip">Coprocessors</button>
           <button data-shell="timer" data-icon="wave">Timer Trace</button>
+          <button data-shell="execute" data-icon="play">Execute</button>
         </div>
 <!-- /shared:menu -->
         <div data-view="phoneOnly" hidden>
@@ -698,6 +699,33 @@
               <div id="timerRegs"></div>
             </section>
           </div>
+          <div data-view="execute" hidden>
+            <section id="executePanel">
+              <h2>Execute <span>UPP 1120 · ARM7TDMI Thumb</span></h2>
+              <div id="executeRegisters" class="execute-registers"></div>
+              <div class="execute-code">
+                <label for="executeSource">ARMada Thumb assembly</label>
+                <textarea id="executeSource" rows="14" maxlength="8192" spellcheck="false">
+; Add the word at @step to R0 three times.
+; With zeroed registers, R0 returns 0x00000030.
+    LDR R1, @step
+    MOV R2, #3
+@loop:
+    ADD R0, R0, R1
+    SUB R2, #1
+    BNE @loop
+    BX LR
+
+.ALIGN 4
+@step:
+    DD 00000010</textarea>
+                <small>Load u_shell_v5.fia first. Code runs in phone RAM and returns to the shell.
+                  A final BX LR is added automatically. Preserve SP and save LR if the snippet calls a subroutine.</small>
+                <button id="executeGo" class="primary" data-icon="play" disabled>Execute</button>
+                <span id="executeStatus" role="status" aria-live="polite"></span>
+              </div>
+            </section>
+          </div>
 <!-- /shared:tools -->
           <div data-view="trace" hidden>
             <section>
@@ -759,6 +787,12 @@
     <script src="references.js"></script>
     <script src="memory.js"></script>
     <script src="asic_profiles.js"></script>
+    <script src="armada/encoding.js"></script>
+    <script src="armada/output.js"></script>
+    <script src="armada/opcodes.js"></script>
+    <script src="armada/armada.js"></script>
+    <script src="thumb-assembler.js"></script>
+    <script src="execute.js"></script>
     <script src="shell.js"></script>
     <script src="shell_inventory.js"></script>
     <script src="instruction-profile.js"></script>

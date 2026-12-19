@@ -12,7 +12,8 @@ function site() {
     return body.split(end)[0];
   }
   const pages = new Map();
-  const scripts = ["assets/payloads.js","phone-model.js","asic_profiles.js","shell.js",
+  const scripts = ["assets/payloads.js","phone-model.js","asic_profiles.js",
+    "armada/encoding.js","armada/output.js","armada/opcodes.js","armada/armada.js","thumb-assembler.js","execute.js","shell.js",
     "instruction-profile.js","replay-flow.js","timer-sweep.js","timer-analysis.js",
     "timer-profile.js","timer-listing.js","timer-ram.js","timer-calibration.js",
     "timer-viewer.js","timer.js"];

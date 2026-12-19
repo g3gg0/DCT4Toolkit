@@ -127,6 +127,54 @@ function traceEdges(start, bytes) {
 }
 
 class Loader extends PhoneModel {
+  async executeThumb(code, registers, stopped = () => false) {
+    if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
+      throw Error("Execute requires the live UPP 1120 shell");
+    if (!(code instanceof Uint8Array) || code.length < 2 || code.length > 1024 || code.length % 2)
+      throw Error("Expected 2–1024 bytes of Thumb machine code");
+    const word = value => Number.isInteger(value) && value >= 0 && value <= 0xffffffff;
+    if (!Array.isArray(registers) || registers.length !== 8 || !registers.every(word))
+      throw Error("Expected eight unsigned 32-bit register values");
+
+    const asset = assembly.thumb_execute;
+    const { loadAddress: address, offsets } = asset;
+    const image = new Uint8Array(asset.length + code.length);
+    image.set(asmImage(asset));
+    image.set(code, asset.length);
+    const input = new DataView(image.buffer);
+    registers.forEach((value, i) => input.setUint32(offsets.inputs + 4 * i, value));
+
+    const write = async (start, bytes) => {
+      for (let offset = 0; offset < bytes.length; offset += 256) {
+        const part = bytes.subarray(offset, offset + 256);
+        const [ack] = await this.#shellRequest(0x32, start + offset,
+          [part.length >> 8, part.length & 255, ...part], 1);
+        if (ack !== 0x55) throw Error("Execute scratch RAM write rejected");
+      }
+      const readback = await this.#readTraceBytes(start, bytes.length);
+      if (!bytes.every((byte, i) => byte === readback[i]))
+        throw Error("Execute scratch RAM verification failed");
+    };
+
+    return this.#withTraceScratch(address, image.length, write, async () => {
+      if (stopped()) throw Error("Execution cancelled");
+      await write(address, image);
+      if (stopped()) throw Error("Execution cancelled");
+      try {
+        const [ack] = await this.#shellRequest(0x31, address | 1, [], 1);
+        if (ack !== 0x55) throw Error("Shell execute did not acknowledge");
+        const result = await this.readShell(address + offsets.outputs, 36);
+        const view = new DataView(result.buffer, result.byteOffset, result.byteLength);
+        if (view.getUint32(32) !== 1) throw Error("Register capture did not complete");
+        return Array.from({ length: 8 }, (_, i) => view.getUint32(i * 4));
+      } catch (error) {
+        // Once control has passed to the snippet, a missing return leaves the shell state unknown.
+        // Skip scratch writes and let the existing phone recovery path handle the shell.
+        throw new DOMException("Thumb code did not return cleanly · " + error.message, "TimeoutError");
+      }
+    });
+  }
+
   async unlockCbusFromFlash() {
     if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
       throw Error("CBUS FAID upload requires the live UPP 1120 shell");

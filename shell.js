@@ -251,6 +251,7 @@ const shell = (() => {
       button.disabled = busy;
     el("liveStop").disabled = !following;
     timerTrace.refreshUpload();
+    executePanel.refresh();
     for (const item of menu)
       item.setAttribute("aria-pressed", String(item.dataset.shell === page));
     if (active !== "shell") return;

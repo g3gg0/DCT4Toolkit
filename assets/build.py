@@ -46,6 +46,7 @@ def build_assembly(run):
     for name, address, fields in (
         ("cbus_unlock", 0x30000, ("source", "result", "uploader", "rom_return")),
         ("cbus_read", 0x30000, ("arguments",)),
+        ("thumb_execute", 0x30000, ("inputs", "outputs", "completed")),
         ("mmio_reader", 0x30000, ("source", "destination", "end")),
         ("dma_delay_probe", 0x30000, ("params", "fiq_handler")),
         ("trace_entry", 0x3200, ("flags", "registers")),

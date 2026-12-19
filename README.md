@@ -119,6 +119,20 @@ stops streaming, requests cancellation, waits for pending device operations
 and closes USB. The next user starts with a new initialization. A handover
 does not erase phone memory or undo changes to the handset.
 
+## Execute Thumb assembly
+
+Open **DCT4 Shell → Execute** after loading `u_shell_v5.fia` on UPP 1120.
+Enter the initial R0–R7 values in hex. The example uses an `@loop` label,
+decimal immediates and a PC-relative load from an aligned `DD` word.
+With zeroed inputs it returns `0x00000030` in R0.
+
+The browser assembles up to 1024 bytes with [ARMada](armada/armada.js) for
+big-endian ARM7TDMI Thumb. In ARMada, bare numbers are hexadecimal and
+`#3` denotes decimal 3. Execute appends `BX LR`. Include your own `BX LR`
+before inline data so execution returns before reaching it. Leave SP balanced
+and preserve the return address if your snippet uses `BL`. Code runs on the phone with the shell's
+privileges. A snippet that fails to return may require reinitializing the phone.
+
 ## Development
 
 From the repository root with Node.js 22+ and the generated web assets present:

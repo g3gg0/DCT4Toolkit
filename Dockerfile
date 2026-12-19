@@ -6,6 +6,7 @@ COPY server/package*.json ./
 RUN npm ci --omit=dev --ignore-scripts && node -e "require('usb'); require('ws')"
 COPY *.js index.html studio.css /app/
 COPY assets/payloads.* /app/assets/
+COPY armada/*.js /app/armada/
 COPY server/*.cjs server/index.html server/remote.* ./
 ENV HOST=0.0.0.0 PORT=8080
 USER node

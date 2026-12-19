@@ -1,6 +1,11 @@
 **
 !Dockerfile
 !phone-model.js
+!execute.js
+!thumb-assembler.js
+!armada/
+armada/*
+!armada/*.js
 !ufs.js
 !trix.js
 !catalog.js
