@@ -282,86 +282,6 @@ el("load").onclick = () => {
   });
 };
 
-let trace = null;
-const labels = Array.from({ length: 81 }, (_, i) =>
-  i < 16
-    ? "R" + i
-    : i === 16
-      ? "CPSR"
-      : "0x" +
-        fmt(i < 65 ? 0x600c800 + (i - 17) * 4 : 0x6100000 + (i - 65) * 2),
-);
-function showRow() {
-  const i = Number(el("row").value);
-  el("prev").disabled = !trace || i === 0;
-  el("next").disabled = !trace || i >= trace.rows.length - 1;
-  if (!trace) return;
-  const row = trace.rows[i];
-  set(
-    "info",
-    i +
-      1 +
-      " / " +
-      trace.rows.length +
-      " · PC " +
-      fmt(row[15]) +
-      " · Delay " +
-      trace.delay +
-      " · " +
-      (trace.little ? "Little" : "Big") +
-      " Endian",
-  );
-  const previous = trace.rows[i - 1];
-  const cells = row.map((v, j) => {
-    const cell = document.createElement("div"),
-      key = document.createElement("span");
-    key.textContent = labels[j];
-    cell.append(key, fmt(v));
-    if (previous && previous[j] !== v) {
-      cell.className = "changed";
-    }
-    return cell;
-  });
-  el("regs").replaceChildren(...cells.slice(0, 17));
-  el("hw").replaceChildren(...cells.slice(17));
-}
-el("row").oninput = showRow;
-el("prev").onclick = () => {
-  el("row").stepDown();
-  showRow();
-};
-el("next").onclick = () => {
-  el("row").stepUp();
-  showRow();
-};
-el("openTrace").onclick = () => el("trace").click();
-async function openTrace(file) {
-  if (!file) return;
-  try {
-    const next = parseTrace(await file.arrayBuffer());
-    if (!next.rows.length) throw Error("Buffer contains no snapshots");
-    trace = next;
-    el("row").max = trace.rows.length - 1;
-    el("row").value = 0;
-    el("viewer").hidden = el("csv").disabled = false;
-    el("placeholder").hidden = el("notice").hidden = true;
-    showRow();
-    log(file.name + " · " + trace.rows.length + " Snapshots", "TRACE");
-  } catch (e) {
-    error(e);
-  }
-}
-el("trace").onchange = async (e) => {
-  await openTrace(e.target.files[0]);
-  e.target.value = "";
-};
-el("csv").onclick = () => {
-  const csv = [
-    labels.join(","),
-    ...trace.rows.map((r) => r.map((v) => "0x" + fmt(v)).join(",")),
-  ].join("\r\n");
-  download("ufs-register.csv", csv, "text/csv");
-};
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => {
   e.preventDefault();
@@ -373,12 +293,8 @@ window.addEventListener("drop", (e) => {
   else if (list.every((f) => /\.fia$/i.test(f.name))) {
     if (active !== "shell") tab("phone");
     importFiles(list);
-  } else if (active !== "shell" || shell.page !== "dump") {
-    tab("trace");
-    openTrace(list[0]);
   }
 });
-showRow();
 refresh();
 if (navigator.usb) {
   set("foot", "WebUSB ready");

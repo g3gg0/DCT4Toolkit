@@ -24,8 +24,7 @@
           Twister Flasher</button
         ><button data-tab="memory" data-icon="chip">Box Memory</button
         ><button data-tab="phone" data-icon="phone">Phone</button
-        ><button data-tab="shell" data-icon="terminal">DCT4 Shell</button
-        ><button data-tab="trace" data-icon="wave">Register Trace</button>
+        ><button data-tab="shell" data-icon="terminal">DCT4 Shell</button>
       </nav>
       <div class="right">
         <span class="lamp" id="state">Offline</span
@@ -148,30 +147,6 @@
             </select>
             <button id="raw" data-icon="play">Send query</button>
             <small id="rawResult">Response in log</small>
-          </div>
-        </div>
-        <div data-view="trace" hidden>
-          <div class="group">
-            <h2>Capture</h2>
-            <button id="openTrace" data-icon="folder" class="primary">
-              Open RAM buffer</button
-            ><input id="trace" type="file" hidden />
-            <button id="csv" data-icon="save" disabled>Export CSV</button>
-            <small
-              >IRQ register snapshots<br />From 0x4C000 · 328 B per
-              record</small
-            >
-          </div>
-          <div class="group">
-            <h2>Navigation</h2>
-            <div class="pair">
-              <button id="prev">← Previous</button
-              ><button id="next">Next →</button>
-            </div>
-            <small
-              >Changed values are highlighted in blue. Repeated PCs may be
-              omitted.</small
-            >
           </div>
         </div>
       </aside>
@@ -781,29 +756,6 @@
             </section>
           </div>
 <!-- /shared:tools -->
-          <div data-view="trace" hidden>
-            <section>
-              <h2>Register Trace<span>Offline Analysis</span></h2>
-              <div id="placeholder">
-                <i data-icon="wave"></i>
-                <h3>Open snapshot buffer</h3>
-                <p>Drop a binary file here or open one from the sidebar.</p>
-              </div>
-              <p id="info"></p>
-              <div id="viewer" hidden>
-                <input
-                  type="range"
-                  min="0"
-                  value="0"
-                  id="row"
-                  aria-label="Snapshot"
-                />
-                <div id="regs"></div>
-                <h2>Hardware Registers</h2>
-                <div id="hw"></div>
-              </div>
-            </section>
-          </div>
         </div>
         <div id="grip" title="Resize log"></div>
         <div id="dock">

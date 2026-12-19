@@ -1190,25 +1190,5 @@ class Loader extends PhoneModel {
   }
 }
 
-// k_lcd_irq_count.c: init_databuffer(), already_buffered(), save_regs()
-function parseTrace(buffer) {
-  const view = new DataView(buffer),
-    stride = 82 * 4;
-  if (buffer.byteLength < 12) throw Error("Missing snapshot header");
-  const little = view.getUint32(0, true) === 0x0badc0de;
-  const word = (p) => view.getUint32(p, little);
-  if (word(0) !== 0x0badc0de)
-    throw Error("Expected a buffer starting at 0x4C000 with magic 0BADC0DE");
-  const end = word(8) - 0x4c000;
-  if (end < 12 || end > buffer.byteLength || (end - 12) % stride)
-    throw Error("Invalid end pointer or record length");
-  const rows = [];
-  for (let p = 12; p < end; p += stride) {
-    if (word(p + 324) !== 0x55aa55aa)
-      throw Error("Missing end marker at +" + fmt(p + 324));
-    rows.push(Array.from({ length: 81 }, (_, i) => word(p + i * 4)));
-  }
-  return { little, delay: word(4), rows };
-}
 if (typeof module !== "undefined")
-  module.exports = { parseFIA, parseConfig, parseTrace, Loader, traceEdges, validateTraceStart, findTraceChange };
+  module.exports = { parseFIA, parseConfig, Loader, traceEdges, validateTraceStart, findTraceChange };
