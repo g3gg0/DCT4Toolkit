@@ -116,7 +116,7 @@ const memoryView = (() => {
     );
     el("memCompare").innerHTML = [
       ["Application", 0, 6080],
-      ["Flashseite", 6080, 6144],
+      ["Config", 6080, 6144],
       ["Bootloader", 6144, 8192],
     ]
       .map(([label, a, b]) => {
