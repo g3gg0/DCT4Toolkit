@@ -254,7 +254,7 @@ const shell = (() => {
     for (const item of menu)
       item.setAttribute("aria-pressed", String(item.dataset.shell === page));
     if (active !== "shell") return;
-    const preview = el("shellUpp").value;
+    const preview = el("shellUpp")?.value ?? "";
     const id = loader?.asic ?? (preview === "" ? null : Number(preview));
     set(
       "shellProfile",
@@ -263,12 +263,12 @@ const shell = (() => {
         : (loader ? "" : "Preview · ") +
             (profiles.get(id) ?? "UPP " + fmt(id, 4)),
     );
-    el("shellBoot").disabled = el("boot").disabled;
+    if (el("boot")) el("shellBoot").disabled = el("boot").disabled;
     el("shellSecond").disabled = loader?.stage !== 0 || el("load").disabled;
     el("shellThird").disabled = loader?.stage !== 1 || el("load").disabled;
     set("shellState", mode);
   }
-  el("shellBoot").onclick = () => el("boot").click();
+  if (el("boot")) el("shellBoot").onclick = () => el("boot").click();
   el("cbusCount").oninput = () => {
     const count=el("cbusCount").valueAsNumber;
     set("cbusWidth",Number.isInteger(count) && count>=0 && count<=31

@@ -418,7 +418,7 @@ function hexCRC(crc) {
 }
 if (typeof module !== "undefined")
   module.exports = {
-    Twister,
+    Twister, filter,
     checksum,
     selectKnown,
     flashCRC,

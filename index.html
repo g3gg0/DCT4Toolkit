@@ -106,6 +106,7 @@
             <small id="flashResult" role="status"></small>
           </div>
         </div>
+<!-- shared:menu -->
         <div id="shellMenu" class="group" data-view="shell" hidden>
           <h2>DCT4 Shell</h2>
           <button data-shell="phone" data-icon="phone">UPP &amp; Loader</button>
@@ -114,6 +115,7 @@
           <button data-shell="cp" data-icon="chip">Coprocessors</button>
           <button data-shell="timer" data-icon="wave">Timer Trace</button>
         </div>
+<!-- /shared:menu -->
         <div data-view="phoneOnly" hidden>
           <div class="group">
             <h2>Phone Controls</h2>
@@ -521,6 +523,7 @@
               </div>
             </section>
           </div>
+<!-- shared:tools -->
           <div data-view="dump" hidden>
             <section id="liveMemory" aria-label="Live memory view">
               <h2>Memory Dump<span id="liveMode">Live Memory</span></h2>
@@ -695,6 +698,7 @@
               <div id="timerRegs"></div>
             </section>
           </div>
+<!-- /shared:tools -->
           <div data-view="trace" hidden>
             <section>
               <h2>Register Trace<span>Offline Analysis</span></h2>
@@ -748,6 +752,7 @@
     </footer>
     <script src="catalog.js"></script>
     <script src="assets/payloads.js"></script>
+    <script src="phone-model.js"></script>
     <script src="trix.js"></script>
     <script src="ufs.js"></script>
     <script src="panel.js"></script>

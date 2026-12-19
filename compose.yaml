@@ -1,0 +1,18 @@
+services:
+  phone:
+    build: .
+    ports:
+      - "${BIND_ADDRESS:-127.0.0.1}:${PORT:-8080}:8080"
+    environment:
+      UFS_DEVICE: "${UFS_DEVICE:?Set UFS_DEVICE to /dev/bus/usb/BBB/DDD}"
+      PUBLIC_ORIGIN: "${PUBLIC_ORIGIN:-}"
+    devices:
+      - "${UFS_DEVICE}:${UFS_DEVICE}:rw"
+    user: "${RUN_UID:-1000}:${RUN_GID:-1000}"
+    group_add:
+      - "${USB_GID:?Set USB_GID to the group ID of the USB device}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    init: true
+    restart: unless-stopped

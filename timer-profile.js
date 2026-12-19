@@ -44,7 +44,7 @@ function createTimerProfiler({ payloads, hardwareSession, names, analysisModel }
         this.analysis = result.analysis;
         if (!this.publish(this.analysis) || !complete || this.stopped()) return;
 
-        await this.identifyInstruction(valid, result.resolved);
+        if (typeof traceAgents !== "undefined") await this.identifyInstruction(valid, result.resolved);
       } finally {
         if (this === activeRun) el("singleStop").hidden = true;
       }

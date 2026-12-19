@@ -1,15 +1,6 @@
 "use strict";
-const fmt = (n, width = 8) => n.toString(16).toUpperCase().padStart(width, "0");
-const assetBundle = typeof module === "undefined" ? tracePayloads : require("./assets/payloads.json");
-const assembly = assetBundle.assembly;
-
-// Each caller owns its patch data. Never modify a shared manifest image.
-function asmImage(asset) {
-  const bytes = Uint8Array.from(atob(asset.data), c => c.charCodeAt(0));
-  if (!bytes.length || bytes.length !== asset.length) throw Error("Invalid assembly asset length");
-  return bytes;
-}
-
+const { fmt, assetBundle, assembly, asmImage, pause, validateTraceStart, PhoneModel } =
+  typeof module === "undefined" ? phoneModel : require("./phone-model.js");
 function parseFIAHeader(buffer) {
   const view = new DataView(buffer);
   if (buffer.byteLength < 9) throw Error("FIA header too short");
@@ -81,16 +72,6 @@ function parseConfig(bytes) {
   return { cfg: bytes[1], chips, ext: bytes.slice(3 + 11 * count, -1) };
 }
 
-const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-function validateTraceStart(start, repeats) {
-  if (!Number.isInteger(start) || start < 0 || start > 0xfffffffe || (start & 1) ||
-      !Number.isInteger(repeats) || repeats < 1 || repeats > 100)
-    throw Error("Use an even Thumb start address and 1–100 repeats.");
-  for (const [lo,hi] of [[0,0x1000],[0x2000,0x202c],[0x3000,0x3100],
-    [0x3800,0x3a9c],[0x4000,0x5000],[0x4b5a0,0x4b6f4]])
-    if (start >= lo && start < hi) throw Error("Start address overlaps trace RAM or stacks.");
-}
-
 // Skip stable plateaus, but retain the adjacent samples when a change is
 // found. Bound each hop: a replay can revisit the same state after a branch.
 async function findTraceChange(current, lastDelay, probe, sameState, maxStride = 16) {
@@ -145,7 +126,7 @@ function traceEdges(start, bytes) {
   return { rows, edges };
 }
 
-class Loader {
+class Loader extends PhoneModel {
   async unlockCbusFromFlash() {
     if (this.asic !== 0x1120 || this.liveShell !== "u_shell_v5.fia")
       throw Error("CBUS FAID upload requires the live UPP 1120 shell");
@@ -254,7 +235,7 @@ class Loader {
         if (status===3) throw Error("Shell is not in a supported privileged ARM mode");
         if ((status!==1 && status!==2) || (variant==="self_test" && status!==2))
           throw Error("CP15 exception self-test failed");
-        onResult({label,value:presenceOnly?null:value,trapped:status===2});
+        if (onResult({label,value:presenceOnly?null:value,trapped:status===2}) === false) break;
       }
     });
   }
@@ -407,31 +388,6 @@ class Loader {
       }
     }
     return [];
-  }
-  static ramProbes() {
-    return Object.entries(assembly.ram_probes).map(([name, asset]) => {
-      const code = new DataView(asmImage(asset).buffer);
-      // The final Thumb self-loop is part of the image, not the tested opcode.
-      return [name, ...Array.from({length:code.byteLength/2-1}, (_,i)=>code.getUint16(i*2))];
-    });
-  }
-  static probeForHex(hex) {
-    for (const [name,...ops] of Loader.ramProbes()) {
-      const instruction = name==="BX PC" ? ops.slice(0,1) :
-        name==="PUSH" || name==="POP" ? ops.slice(1) : ops;
-      if (instruction.map(x=>x.toString(16).padStart(4,"0")).join(" ")===hex.toLowerCase())
-        return name;
-    }
-    return null;
-  }
-  static get ramBranchProbes() {
-    return Loader.branchImages().map(({op})=>op);
-  }
-  static branchImages() {
-    return Object.values(assembly.branch_probes).map(asset => {
-      const code = asmImage(asset);
-      return {code, op:new DataView(code.buffer).getUint16(asset.offsets.branch), asset};
-    });
   }
   async profileRamBranches(profile, stopped, sample, only = null) {
     const probes = Loader.branchImages().filter(({op})=>only === null || op === only);
@@ -606,8 +562,6 @@ class Loader {
     });
   }
   #profileEntryOffsets = new Map();
-
-  static guidedProbe = Object.freeze({start:0x3500,end:0x3600,markerBase:0xa5c10000});
 
   static validateGuidedProbe(plan) {
     const {start,end}=Loader.guidedProbe;
@@ -843,6 +797,7 @@ class Loader {
     });
   }
   constructor(io, report) {
+    super();
     this.io = io;
     this.report = report;
     this.bus = 255;

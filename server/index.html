@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Twister Studio · Remote phone</title>
+  <link rel="stylesheet" href="/studio.css">
+  <link rel="stylesheet" href="/remote.css">
+</head>
+<body>
+  <header>
+    <div class="brand">Twister <b>Studio</b></div>
+    <span class="remote">REMOTE PHONE</span>
+    <div class="right">
+      <span id="ownership" role="status">Connecting…</span>
+      <time id="clock">--:--</time>
+      <button class="primary" id="take" disabled>Take over</button>
+    </div>
+  </header>
+  <div id="workspace">
+    <aside>
+      <!-- menu -->
+      <div class="group">
+        <h2>Session</h2>
+        <strong id="identity">—</strong>
+        <span id="clients"></span>
+        <small>Control lasts five minutes. Release it early to let someone else start. Reloading keeps the remaining time.</small>
+      </div>
+    </aside>
+    <main>
+      <div id="content">
+        <div id="notice" role="alert" hidden><span id="error"></span><button id="dismiss">×</button></div>
+        <div data-view="phone">
+          <section>
+            <h2>UPP &amp; Loader <span id="shellProfile"></span></h2>
+            <div class="toolbar">
+              <button id="initPhone" class="primary" disabled>Initialize + load shell</button>
+              <button id="shellBoot" disabled>Read UPP ID</button>
+              <button id="shellSecond" disabled>2nd Loader · A0</button>
+              <button id="shellThird" disabled>3rd Loader · A1</button>
+            </div>
+            <div class="steps">
+              <div>01 · Control<strong id="control">Waiting</strong></div>
+              <div>02 · ASIC<strong id="asic">—</strong></div>
+              <div>03 · Second boot<strong id="second">A0 pending</strong></div>
+              <div>04 · Flash loader<strong id="third">A1 pending</strong></div>
+            </div>
+            <div id="shellState"></div>
+          </section>
+          <section>
+            <h2>Phone loader</h2>
+            <div class="toolbar">
+              <label for="choices">Compatible FIA</label>
+              <select id="choices" disabled></select>
+              <button id="load" disabled>Load selected</button>
+            </div>
+            <small id="reason">Take over to initialize the connected phone.</small>
+          </section>
+          <section><h2>Flash configuration</h2><pre id="chips"></pre></section>
+        </div>
+        <!-- tools -->
+      </div>
+      <div id="dock">
+        <div class="bar"><h2>Session log</h2><div class="right"><button id="clear">Clear</button></div></div>
+        <div id="log" role="log"></div>
+      </div>
+    </main>
+  </div>
+  <footer><span id="foot">Connecting…</span><span class="right">DCT4 · Phone only</span></footer>
+  <!-- scripts -->
+</body>
+</html>

@@ -114,20 +114,24 @@ function bindTimerCalibration({ payloads, hardwareSession }) {
     const runs = Number(el("calibRuns").value);
     return phoneAction("Calibrate Timer Trace on UPP 1120", async () => {
       const profile = payloads["asic2-be"];
-      const bytes = Uint8Array.from(atob(profile.data), (c) => c.charCodeAt(0));
-      const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-      const hash = Array.from(digest, (b) => fmt(b, 2))
-        .join("")
-        .toLowerCase();
-      if (
-        bytes.length !== profile.length ||
-        hash !== profile.sha256 ||
-        profile.ramBase !== 0 ||
-        profile.loadAddress !== 0x4000 ||
-        profile.controlAddress !== 0x2000 ||
-        profile.endianness !== "big"
-      )
-        throw Error("Timer Trace image or profile does not match UPP 1120");
+      // The remote service selects and verifies its own bundled payload.
+      let bytes;
+      if (!current.remote) {
+        bytes = Uint8Array.from(atob(profile.data), (c) => c.charCodeAt(0));
+        const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+        const hash = Array.from(digest, (b) => fmt(b, 2))
+          .join("")
+          .toLowerCase();
+        if (
+          bytes.length !== profile.length ||
+          hash !== profile.sha256 ||
+          profile.ramBase !== 0 ||
+          profile.loadAddress !== 0x4000 ||
+          profile.controlAddress !== 0x2000 ||
+          profile.endianness !== "big"
+        )
+          throw Error("Timer Trace image or profile does not match UPP 1120");
+      }
       if (current !== hardwareSession()) throw Error("Shell session changed");
       set("timerCalibResult", "");
       const state = (message) => {
@@ -175,7 +179,7 @@ function bindTimerCalibration({ payloads, hardwareSession }) {
             return !stopped;
           },
         });
-        if (reference?.timing) showCalibration(series);
+        if (reference?.timing) showCalibration([reference, ...series.slice(1)]);
         state(`Calibration ${stopped ? "stopped" : "complete"} · ${series.length - 1}/${runs} jitter runs`);
       } catch (e) {
         set("calibHardwareState", "Calibration failed · restart the phone before retrying");
