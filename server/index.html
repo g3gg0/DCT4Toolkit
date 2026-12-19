@@ -9,22 +9,25 @@
 </head>
 <body>
   <header>
-    <div class="brand">Twister <b>Studio</b></div>
-    <span class="remote">REMOTE PHONE</span>
+    <!-- shared:brand -->
+    <nav>
+      <button data-tab="shell" class="active" aria-current="page" data-icon="terminal">DCT4 Shell</button>
+    </nav>
     <div class="right">
-      <span id="ownership" role="status">Connecting…</span>
+      <span id="ownership" class="lamp" role="status">Connecting…</span>
       <time id="clock">--:--</time>
-      <button class="primary" id="take" disabled>Take over</button>
+      <button class="primary" id="take" data-icon="usb" disabled>Take over</button>
     </div>
   </header>
   <div id="workspace">
     <aside>
-      <!-- menu -->
+      <!-- shared:menu -->
       <div class="group">
         <h2>Session</h2>
         <strong id="identity">—</strong>
         <span id="clients"></span>
-        <small>Control lasts five minutes. Release it early to let someone else start. Reloading keeps the remaining time.</small>
+        <span id="idle" hidden></span>
+        <small>Control lasts up to five minutes. After 30 seconds without a click or active trace, the phone is released. Reloading keeps the remaining time.</small>
       </div>
     </aside>
     <main>
@@ -32,41 +35,42 @@
         <div id="notice" role="alert" hidden><span id="error"></span><button id="dismiss">×</button></div>
         <div data-view="phone">
           <section>
-            <h2>UPP &amp; Loader <span id="shellProfile"></span></h2>
+            <h2>DCT4 Shell · Phone<span id="shellProfile"></span></h2>
             <div class="toolbar">
-              <button id="initPhone" class="primary" disabled>Initialize + load shell</button>
-              <button id="shellBoot" disabled>Read UPP ID</button>
-              <button id="shellSecond" disabled>2nd Loader · A0</button>
-              <button id="shellThird" disabled>3rd Loader · A1</button>
+              <button id="initPhone" class="primary" data-icon="play" disabled>Initialize + load shell</button>
+              <!-- shared:loader -->
             </div>
-            <div class="steps">
-              <div>01 · Control<strong id="control">Waiting</strong></div>
-              <div>02 · ASIC<strong id="asic">—</strong></div>
-              <div>03 · Second boot<strong id="second">A0 pending</strong></div>
-              <div>04 · Flash loader<strong id="third">A1 pending</strong></div>
-            </div>
-            <div id="shellState"></div>
           </section>
+          <div class="steps">
+            <div>01 · Control<strong id="control">Waiting</strong></div>
+            <div>02 · ASIC<strong id="asic">—</strong></div>
+            <div>03 · Second Boot<strong id="second">A0 pending</strong></div>
+            <div>04 · Flash Loader<strong id="third">A1 pending</strong></div>
+          </div>
           <section>
             <h2>Phone loader</h2>
             <div class="toolbar">
               <label for="choices">Compatible FIA</label>
               <select id="choices" disabled></select>
-              <button id="load" disabled>Load selected</button>
+              <button id="load" class="primary" data-icon="play" disabled>Load selected</button>
             </div>
             <small id="reason">Take over to initialize the connected phone.</small>
           </section>
           <section><h2>Flash configuration</h2><pre id="chips"></pre></section>
         </div>
-        <!-- tools -->
+        <!-- shared:tools -->
       </div>
+      <div id="grip" title="Resize log"></div>
       <div id="dock">
-        <div class="bar"><h2>Session log</h2><div class="right"><button id="clear">Clear</button></div></div>
+        <div class="bar">
+          <h2><i data-icon="terminal"></i>Log</h2>
+          <!-- shared:log-actions -->
+        </div>
         <div id="log" role="log"></div>
       </div>
     </main>
   </div>
-  <footer><span id="foot">Connecting…</span><span class="right">DCT4 · Phone only</span></footer>
+  <footer><span id="foot">Connecting…</span><span class="right">REMOTE &nbsp; / &nbsp; DCT4 &nbsp; / &nbsp; PHONE ONLY</span></footer>
   <!-- scripts -->
 </body>
 </html>

@@ -37,18 +37,30 @@ test("anonymous session cookie, WebSocket origin and phone-only routes", async t
   assert.match(page,/Take over/);
   assert.match(page,/Initialize \+ load shell/);
   assert.match(page, /data-shell="execute"/);
+  assert.deepEqual(page.match(/data-tab="[^"]+"/g), ['data-tab="shell"']);
+  assert.match(page, /<button data-tab="shell" class="active"[^>]*data-icon="terminal">DCT4 Shell/);
+  assert.match(page, /class="brand">\s*<svg/);
+  assert.match(page, /id="take" data-icon="usb"/);
+  assert.match(page, /id="shellBoot" data-icon="phone"/);
+  assert.match(page, /id="saveLog" data-icon="save"/);
+  assert.doesNotMatch(page, /id="wire"|shared:|src="\/panel\.js"/);
+  assert.match(page, /src="\/studio\.js"[\s\S]*src="\/remote\.js"/);
+  const studio = await fetch(url + "/studio.js");
+  assert.equal(studio.status, 200);
+  assert.match(await studio.text(), /querySelectorAll\("\[data-icon\]"\)/);
   const vm = require("node:vm");
   const stub = require("../assets/payloads.json").assembly.thumb_execute;
   const browser = vm.createContext({
     source: page.match(/<textarea id="executeSource"[^>]*>([\s\S]*?)<\/textarea>/)[1],
     origin: stub.loadAddress + stub.length,
   });
-  for (const [, path] of page.matchAll(/src="(\/(?:armada\/[^"]+|thumb-assembler\.js))"/g)) {
+  for (const [, path] of page.matchAll(/src="(\/(?:armada\/[^"]+|thumb-assembler\.js|execute-help\.js))"/g)) {
     const script = await fetch(url+path);
     assert.equal(script.status,200);
     assert.match(script.headers.get("content-type"),/javascript/);
     vm.runInContext(await script.text(),browser,{filename:path});
   }
+  assert.equal(vm.runInContext("typeof attachExecuteHelp",browser), "function");
   assert.equal(Buffer.from(vm.runInContext("thumbAssembler(source, origin)",browser)).toString("hex"),
     "4902220318403a01d1fc4770000000104770");
   assert.throws(()=>vm.runInContext('thumbAssembler("BL @missing", origin)',browser),/Unresolved symbol/);
@@ -114,6 +126,11 @@ test("two browsers, exclusive boot, A0/A1 and private memory result over real so
   assert.match((await a.call(lease,"executeThumb",{...snippet,registers:[0]})).error,/eight unsigned/);
   assert.equal(usb.frames.length,count);
   assert.deepEqual((await a.call(lease,"memory",{address:0,length:4})).result,[1,2,3,4]);
+  for (now = 25000; now <= 100000; now += 25000)
+  {
+      a.send({type:"click",lease});
+      await a.wait(m => (m.remaining === 300000 - now) && (m.idleRemaining === 30000));
+  }
   now=120000;
   a.ws.close();
   await b.wait(m=>m.clients===1 && m.owner===view.owner);
@@ -122,6 +139,7 @@ test("two browsers, exclusive boot, A0/A1 and private memory result over real so
   const reloaded=client(connect(cookie));
   const resumed=await reloaded.wait(m=>m.lease);
   assert.equal(resumed.remaining,180000);
+  assert.equal(resumed.idleRemaining,10000);
   assert.equal(resumed.resumed.liveShell,"u_shell_v5.fia");
   assert.notEqual(resumed.lease,lease);
   assert.equal(usb.closes,0);
@@ -193,6 +211,129 @@ test("Thumb execution verifies RAM, captures eight words and restores scratch", 
   assert.deepEqual(ram,saved);
 });
 
+test("only owner clicks renew idle time, and expiration precedes a late click", async () =>
+{
+    let now = 0;
+    let closes = 0;
+    const room = new Room({
+        close()
+        {
+            closes++;
+        },
+        execute()
+        {
+            return [];
+        }
+    }, () => now);
+    const a = { session: "a", name: "a", send() {} };
+    const b = { session: "b", name: "b", send() {} };
+    room.join(a);
+    room.join(b);
+    await room.message(a, { type: "take" });
+    const lease = room.lease.id;
+    now = 29999;
+    await room.message(a, { type: "click", lease });
+    now = 50000;
+    await room.message(b, { type: "click", lease });
+    await room.message(a, { type: "click", lease: lease + 1 });
+    await room.message(a, { type: "call", action: "memory", args: {}, id: 1, lease });
+    assert.equal(room.lease.idleDeadline, 59999);
+    assert.equal(room.lease.deadline, 300000);
+    now = 59999;
+    await room.message(a, { type: "click", lease });
+    assert.equal(room.lease, null);
+    await room.closing;
+    assert.equal(closes, 1);
+    await room.message(b, { type: "take" });
+    assert.equal(room.lease.peer, b);
+});
+
+test("Timer Trace jobs pause idle release and restore a full idle window on completion", async () =>
+{
+    for (const action of ["trace", "calibrate", "marker", "profile", "branches", "instructions", "opcode"])
+    {
+        let now = 0;
+        let finish;
+        const room = new Room({
+            execute()
+            {
+                return new Promise(resolve =>
+                {
+                    finish = resolve;
+                });
+            },
+            close() {}
+        }, () => now);
+        const owner = { session: "a", name: "a", send(state) { this.last = state; } };
+        room.join(owner);
+        await room.message(owner, { type: "take" });
+        const lease = room.lease.id;
+        const job = room.message(owner, { type: "call", action, args: {}, id: 1, lease });
+        now = 90000;
+        room.expire();
+        assert.equal(owner.last.idleRemaining, null);
+        assert.equal(room.lease.peer, owner);
+        finish();
+        await job;
+        assert.equal(owner.last.idleRemaining, 30000);
+        now = 119999;
+        room.expire();
+        assert.equal(room.lease.peer, owner);
+        now++;
+        room.expire();
+        assert.equal(room.lease, null);
+        assert.match(owner.last.reason, /inactivity/);
+        await room.closing;
+    }
+});
+
+test("stopping or disconnecting during a trace starts the idle window immediately", async () =>
+{
+    for (const disconnect of [false, true])
+    {
+        let now = 0;
+        let finish;
+        let closed = false;
+        const room = new Room({
+            execute()
+            {
+                return new Promise(resolve =>
+                {
+                    finish = resolve;
+                });
+            },
+            close()
+            {
+                closed = true;
+            }
+        }, () => now);
+        const owner = { session: "a", name: "a", send() {} };
+        room.join(owner);
+        await room.message(owner, { type: "take" });
+        const lease = room.lease.id;
+        const job = room.message(owner, { type: "call", action: "trace", args: {}, id: 1, lease });
+        now = 60000;
+        if (disconnect)
+        {
+            room.leave(owner);
+        }
+        else
+        {
+            await room.message(owner, { type: "stop", id: 1, lease });
+        }
+        assert.equal(room.job.cancel, true);
+        assert.equal(room.lease.idleDeadline, 90000);
+        now = 90000;
+        room.expire();
+        assert.equal(room.lease, null);
+        assert.equal(closed, false);
+        finish();
+        await job;
+        await room.closing;
+        assert.equal(closed, true);
+    }
+});
+
 test("five-minute deadline cancels a trace, drains USB, rejects stale commands", async()=>{
   let now=0, hook, finishJob, finishClose;
   const room=new Room({
@@ -248,7 +389,7 @@ test("a disconnected session still expires and cannot recover an expired turn", 
   room.join(a);
   await room.message(a,{type:"take"});
   room.leave(a);
-  now=299999;
+  now=29999;
   room.join(b);
   await room.message(b,{type:"take"});
   assert.equal(room.lease.session,"a");

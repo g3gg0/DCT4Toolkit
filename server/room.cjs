@@ -1,6 +1,13 @@
 "use strict";
 
 const FIVE_MINUTES = 300_000;
+const IDLE_TIMEOUT = 30_000;
+const TRACE_ACTIONS = new Set(["calibrate", "marker", "trace", "branches", "instructions", "opcode", "profile"]);
+
+function expired(lease, now)
+{
+    return (now >= lease.deadline) || (now >= lease.idleDeadline);
+}
 
 class Room {
   constructor(phone, now = () => performance.now()) {
@@ -21,16 +28,28 @@ class Room {
   leave(peer) {
     this.peers.delete(peer);
     if (this.lease?.peer === peer) {
-      // Retain the session's original deadline, even when all its tabs close.
+      // Reloading must not renew either deadline.
       this.lease.peer = null;
-      if (this.job) this.job.cancel = true;
+      if (this.job)
+      {
+          this.job.cancel = true;
+          this.resumeIdle();
+      }
     }
     this.broadcast();
   }
-  broadcast() {
+  resumeIdle()
+  {
+      if (this.lease?.idleDeadline === Infinity)
+      {
+          this.lease.idleDeadline = this.now() + IDLE_TIMEOUT;
+      }
+  }
+  broadcast(reason) {
     const lease = this.lease;
+    const now = this.now();
     let resumed = null;
-    if (lease && !lease.peer && !this.job && !this.closing && this.now() < lease.deadline) {
+    if (lease && !lease.peer && !this.job && !this.closing && !expired(lease, now)) {
       resumed = [...this.peers].find(p=>p.session === lease.session);
       if (resumed) {
         lease.peer = resumed;
@@ -42,21 +61,28 @@ class Room {
         type:"state", clients:this.peers.size, user:peer.name,
         owner:lease?.name ?? null,
         resumed:peer === resumed ? this.phone.state?.() : undefined,
-        remaining:lease ? Math.max(0, lease.deadline-this.now()) : 0,
+        remaining:lease ? Math.max(0, lease.deadline-now) : 0,
+        idleRemaining:Number.isFinite(lease?.idleDeadline) ? Math.max(0, lease.idleDeadline-now) : null,
+        reason,
         lease:lease?.peer === peer ? lease.id : null,
         draining:!lease && !!(this.job || this.closing),
         busy:!!this.job,
       });
     }
   }
-  expire() {
-    if (this.lease && this.now() >= this.lease.deadline) this.release();
+  expire()
+  {
+      const now = this.now();
+      if ((this.lease) && (expired(this.lease, now)))
+      {
+          this.release(now >= this.lease.deadline ? "Five-minute limit reached" : "Released after 30 seconds of inactivity");
+      }
   }
-  release() {
+  release(reason) {
     this.lease = null;
     if (this.job) this.job.cancel = true;
     else this.cleanup();
-    this.broadcast();
+    this.broadcast(reason);
   }
   cleanup() {
     if (this.closing) return this.closing;
@@ -75,15 +101,41 @@ class Room {
     this.expire();
     if (msg?.type === "take") {
       if (this.lease || this.job || this.closing) return reject("Phone is occupied");
-      this.lease = {peer,session:peer.session,name:peer.name,id:++this.next,deadline:this.now()+FIVE_MINUTES};
+      const now = this.now();
+      this.lease = {
+          peer, session: peer.session, name: peer.name, id: ++this.next,
+          deadline: now + FIVE_MINUTES, idleDeadline: now + IDLE_TIMEOUT
+      };
       this.broadcast();
       return;
     }
     const lease = this.lease;
-    if (!lease || peer !== lease.peer || msg?.lease !== lease.id) return reject("Take over first");
+    if ((!lease) || (peer !== lease.peer) || (msg?.lease !== lease.id))
+    {
+        // A click can arrive just after the server has released the phone.
+        if (msg?.type !== "click")
+        {
+            return reject("Take over first");
+        }
+        return;
+    }
+    if (msg.type === "click")
+    {
+        if (lease.idleDeadline !== Infinity)
+        {
+            lease.idleDeadline = this.now() + IDLE_TIMEOUT;
+            this.broadcast();
+        }
+        return;
+    }
     if (msg.type === "release") return this.release();
     if (msg.type === "stop") {
-      if (this.job && this.job.id === msg.id) this.job.cancel = true;
+      if ((this.job) && (this.job.id === msg.id))
+      {
+          this.job.cancel = true;
+          this.resumeIdle();
+          this.broadcast();
+      }
       return;
     }
     if (msg.type !== "call" || !Number.isSafeInteger(msg.id) ||
@@ -93,7 +145,12 @@ class Room {
     if (this.job || this.closing) return reject("Phone is busy");
     const {id,action,args} = msg;
     const job = this.job = {id,action,cancel:false};
-    const valid = () => this.lease === lease && lease.peer === peer && this.now() < lease.deadline;
+    // Only server-side Timer Trace jobs suspend inactivity. Polling never does.
+    if (TRACE_ACTIONS.has(action))
+    {
+        lease.idleDeadline = Infinity;
+    }
+    const valid = () => (this.lease === lease) && (lease.peer === peer) && (!expired(lease, this.now()));
     const stopped = () => job.cancel || !valid();
     const emit = (event,values) => {
       if (!stopped()) peer.send({type:"event",id,event,values});
@@ -110,6 +167,7 @@ class Room {
       if (valid()) peer.send({type:"error",id,error:e.message,reset,name:timeout ? "TimeoutError" : e.name});
     } finally {
       this.job = null;
+      this.resumeIdle();
       if (!this.lease) this.cleanup();
       else this.expire();
       this.broadcast();

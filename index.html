@@ -9,6 +9,7 @@
 
   <body>
     <header>
+<!-- shared:brand -->
       <div class="brand">
         <svg width="30" height="32" viewBox="0 0 32 32">
           <path
@@ -17,6 +18,7 @@
           /></svg
         >Twister <b>Studio</b>
       </div>
+<!-- /shared:brand -->
       <nav>
         <button data-tab="box" class="active" data-icon="box">
           Twister Flasher</button
@@ -467,12 +469,14 @@
             <section data-view="shellPhone" hidden>
               <h2>DCT4 Shell · Phone<span id="shellProfile"></span></h2>
               <div class="toolbar">
+<!-- shared:loader -->
                 <button id="shellBoot" data-icon="phone">Read UPP ID</button>
                 <button id="shellSecond" data-icon="play">
                   2nd Loader · A0
                 </button>
                 <button id="shellThird" data-icon="play">3rd Loader · A1</button>
                 <small id="shellState"></small>
+<!-- /shared:loader -->
               </div>
             </section>
             <div class="steps">
@@ -704,8 +708,14 @@
               <h2>Execute <span>UPP 1120 · ARM7TDMI Thumb</span></h2>
               <div id="executeRegisters" class="execute-registers"></div>
               <div class="execute-code">
-                <label for="executeSource">ARMada Thumb assembly</label>
-                <textarea id="executeSource" rows="14" maxlength="8192" spellcheck="false">
+                <div class="execute-tools">
+                  <label for="executeSource">ARMada Thumb assembly</label>
+                  <span id="executeBuild" role="status"></span>
+                  <span id="executePosition"></span>
+                </div>
+                <div class="execute-editor">
+                  <div id="executeLines" aria-hidden="true"></div>
+                  <textarea id="executeSource" rows="13" wrap="off" maxlength="8192" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" aria-describedby="executeHint">
 ; Add the word at @step to R0 three times.
 ; With zeroed registers, R0 returns 0x00000030.
     LDR R1, @step
@@ -719,10 +729,39 @@
 .ALIGN 4
 @step:
     DD 00000010</textarea>
-                <small>Load u_shell_v5.fia first. Code runs in phone RAM and returns to the shell.
-                  A final BX LR is added automatically. Preserve SP and save LR if the snippet calls a subroutine.</small>
-                <button id="executeGo" class="primary" data-icon="play" disabled>Execute</button>
-                <span id="executeStatus" role="status" aria-live="polite"></span>
+                </div>
+                <div class="execute-help" role="region" aria-label="ARMada help">
+                  <div class="execute-tools">
+                    <code id="executeSyntax"></code>
+                    <span id="executeBytes"></span>
+                    <button id="executeGuideButton" aria-controls="executeGuide" aria-expanded="false">Quick guide</button>
+                    <button id="executeReferenceButton" aria-controls="executeReference" aria-expanded="false">Reference</button>
+                  </div>
+                  <div id="executeHint" aria-live="polite"></div>
+                  <div id="executeGuide" hidden>
+                    <div><strong>Numbers</strong> <code>10</code> and <code>0x10</code> mean sixteen. Use <code>#10</code> for decimal ten. A leading zero in <code>#010</code> selects octal.</div>
+                    <div><strong>Registers</strong> Rl means R0–R7, Rh means R8–R15. Rd is the destination, Rs and Rn are sources, Rb is the base and Ro is the offset. Use <code>val</code> for an immediate.</div>
+                    <div><strong>Flags</strong> N marks a negative result, Z a zero result, C a carry or no borrow and V a signed overflow. Try <code>CMP R0, #0</code> followed by <code>BEQ @done</code>.</div>
+                    <div><strong>Labels and comments</strong> Define <code>@loop:</code> and branch with <code>BNE @loop</code>. Use <code>;</code> or <code>//</code> for line comments and <code>/* … */</code> for blocks.</div>
+                    <div><strong>Data</strong> <code>DB</code>, <code>DW</code> and <code>DD</code> emit 8, 16 and 32 bits per value. Use <code>.ALIGN 4</code> before a word. <code>LDR R1, @step</code> loads the word, while <code>ADR R1, @step</code> loads its address.</div>
+                    <div><strong>Memory</strong> <code>LDR R0, [R1, #4]</code> reads a word four bytes past R1. <code>STRB R0, [R1]</code> writes the low byte of R0 at the address in R1.</div>
+                    <div><strong>Return</strong> Execute appends <code>BX LR</code>. Put your own <code>BX LR</code> before inline data. Balance SP and save LR before a <code>BL</code> call.</div>
+                    <div><strong>Stack</strong> Register lists accept ranges. <code>PUSH {R4-R6, LR}</code> saves four registers. <code>POP {R4-R6, PC}</code> restores R4–R6 and returns.</div>
+                    <div><strong>Run on the phone</strong> Load <code>u_shell_v5.fia</code> on UPP 1120, set R0–R7 in hex and press Execute. The lower fields show returned values. The 1024-byte limit includes the automatic return.</div>
+                  </div>
+                  <div id="executeReference" hidden>
+                    <div class="execute-tools">
+                      <input type="search" id="executeSearch" placeholder="Search instructions, directives or descriptions" aria-label="Search ARMada reference">
+                      <small id="executeCount" role="status"></small>
+                    </div>
+                    <div id="executeForms" tabindex="0" aria-label="Thumb instruction forms"></div>
+                  </div>
+                </div>
+                <div class="execute-tools">
+                  <button id="executeGo" class="primary" data-icon="play" disabled>Execute</button>
+                  <span id="executeStatus" role="status" aria-live="polite"></span>
+                  <small>Runs in phone RAM with u_shell_v5.fia · BX LR appended · Preserve SP and LR</small>
+                </div>
               </div>
             </section>
           </div>
@@ -758,6 +797,7 @@
             <label class="toggle"
               ><input id="wire" type="checkbox" /> TX / RX</label
             >
+<!-- shared:log-actions -->
             <div class="right">
               <button id="saveLog" data-icon="save">Export</button
               ><button id="clear" data-icon="clear">Clear</button
@@ -767,6 +807,7 @@
                 data-icon="down"
               ></button>
             </div>
+<!-- /shared:log-actions -->
           </div>
           <div id="log" role="log"></div>
         </div>
@@ -783,6 +824,7 @@
     <script src="phone-model.js"></script>
     <script src="trix.js"></script>
     <script src="ufs.js"></script>
+    <script src="studio.js"></script>
     <script src="panel.js"></script>
     <script src="references.js"></script>
     <script src="memory.js"></script>
@@ -792,6 +834,7 @@
     <script src="armada/opcodes.js"></script>
     <script src="armada/armada.js"></script>
     <script src="thumb-assembler.js"></script>
+    <script src="execute-help.js"></script>
     <script src="execute.js"></script>
     <script src="shell.js"></script>
     <script src="shell_inventory.js"></script>

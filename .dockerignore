@@ -2,6 +2,7 @@
 !Dockerfile
 !phone-model.js
 !execute.js
+!execute-help.js
 !thumb-assembler.js
 !armada/
 armada/*
@@ -17,6 +18,7 @@ armada/*
 !timer*.js
 !index.html
 !studio.css
+!studio.js
 !assets/
 assets/*
 !assets/payloads.js

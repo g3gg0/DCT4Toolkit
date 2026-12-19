@@ -565,7 +565,7 @@
     }
 
     const encoding = {
-        AssemblyError, requireOperand, number, immediate, count, tokens,
+        AssemblyError, requireOperand, number, immediate, count, tokens, register,
         thumbSize, encodeThumb, encodeArm,
     };
     if (typeof module !== 'undefined')

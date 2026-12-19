@@ -5,6 +5,9 @@ const executePanel = (() => {
   const source = el("executeSource");
   const button = el("executeGo");
   const status = el("executeStatus");
+  const asset = tracePayloads.assembly.thumb_execute;
+  const origin = asset.loadAddress + asset.length;
+  attachExecuteHelp(source, origin);
   const inputs = [];
   const outputs = [];
   let running = false;
@@ -57,9 +60,8 @@ const executePanel = (() => {
           throw Error("R" + i + " needs a 32-bit hex value");
         return Number.parseInt(value, 16);
       });
-      const asset = tracePayloads.assembly.thumb_execute;
       status.textContent = "Assembling…";
-      const code = thumbAssembler(source.value, asset.loadAddress + asset.length);
+      const code = thumbAssembler(source.value, origin);
       if (target !== session() || busy) throw Error("Phone session changed before execution");
 
       await phoneAction("Execute Thumb snippet", async current => {

@@ -1,37 +1,12 @@
 "use strict";
 const {fmt,pause,validateTraceStart,PhoneModel:Loader} = phoneModel;
-const el = id => document.getElementById(id);
-const set = (id,value) => { el(id).textContent = value; };
 const active = "shell";
 let loader = null, busy = false, mode = "Read UPP ID to begin";
-let socket, lease = null, expires = 0, pending, sequence = 0;
+let socket, lease = null, expires = 0, idleExpires = 0, pending, sequence = 0;
 // The shared views use object identity to detect a changed session.
 const device = { get opened() { return !!lease; } };
 const io = {};
 
-function log(text,type = "INFO") {
-  const panel = el("log"), line = document.createElement("div");
-  for (const [tag,value] of [["time",new Date().toLocaleTimeString()],["b",type],["span",text]]) {
-    const field = document.createElement(tag);
-    field.textContent = value;
-    line.append(field);
-  }
-  panel.append(line);
-  if (panel.childElementCount > 300) panel.firstChild.remove();
-  panel.scrollTop = panel.scrollHeight;
-}
-function error(e) {
-  set("error",e.message);
-  el("notice").hidden = false;
-  log(e.message,"ERROR");
-}
-function download(name,data,type = "application/octet-stream") {
-  const link = document.createElement("a");
-  link.href = URL.createObjectURL(new Blob([data],{type}));
-  link.download = name;
-  link.click();
-  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
-}
 function refresh() {
   const blocked = !lease || busy;
   el("shellBoot").disabled = el("initPhone").disabled = blocked;
@@ -45,29 +20,44 @@ function tab() {
   refresh();
 }
 function clock() {
-  const s = Math.max(0,Math.ceil((expires-performance.now())/1000));
+  const now = performance.now();
+  const s = Math.max(0,Math.ceil((expires-now)/1000));
+  const idle = Math.max(0, Math.ceil((idleExpires - now) / 1000));
+  const idleFirst = (idleExpires > 0) && (idleExpires < expires);
+  const indicator = el("idle");
+  indicator.hidden = (!expires) || ((idleExpires > 0) && (!idleFirst));
+  indicator.classList.toggle("bad", (idleFirst) && (idle <= 10));
+  const label = idleFirst ? "Idle release in " + idle + "s" : "Idle timer paused during trace";
+  if ((!indicator.hidden) && (indicator.textContent !== label))
+  {
+      indicator.textContent = label;
+  }
   set("clock",expires ? [Math.floor(s/60),s%60].map(n=>String(n).padStart(2,"0")).join(":") : "--:--");
 }
 function updateState(state) {
   const lost = lease && lease !== state.lease;
   lease = state.lease;
-  expires = state.owner ? performance.now()+state.remaining : 0;
+  const now = performance.now();
+  expires = state.owner ? now + state.remaining : 0;
+  idleExpires = Number.isFinite(state.idleRemaining) ? now + state.idleRemaining : 0;
   if (lost) {
-    finish(Error("Control ended"));
+    const reason = state.reason || "Control ended";
+    finish(Error(reason));
     showPhone(null);
-    log("Control ended");
+    log(reason);
   }
   if (state.resumed) {
     showPhone(state.resumed);
     log("Phone session resumed","OK");
   }
+  document.body.classList.toggle("online", !!state.user);
   document.body.classList.toggle("owned",!!lease);
   set("identity",state.user ?? "Disconnected");
   set("clients",state.clients+" connected");
   set("control",lease ? "Yours" : state.owner ? "In use" : "Waiting");
   set("ownership",!state.user ? "Offline" : state.draining ? "Finishing operation…" :
     lease ? "You have control" : state.owner ? state.owner+" has control" : "Available");
-  set("take",lease ? "Release" : "Take over");
+  button("take", lease ? "Release" : "Take over");
   el("take").disabled = !state.user || state.draining || !!(state.owner && !lease);
   set("foot",state.busy ? "Phone busy" : state.user ? "Connected" : "Reconnecting…");
   clock();
@@ -221,9 +211,16 @@ async function load(name) {
   log(name+" · startup confirmed","OK");
 }
 window.addEventListener("DOMContentLoaded",()=>{
+  document.addEventListener("click", event =>
+  {
+      if ((event.isTrusted) && (lease) && (socket.readyState === WebSocket.OPEN) &&
+          (!el("take").contains(event.target)))
+      {
+          send({ type: "click" });
+      }
+  }, true);
   el("take").onclick=()=>send({type:lease?"release":"take"});
-  el("clear").onclick=()=>el("log").replaceChildren();
-  el("dismiss").onclick=()=>el("notice").hidden=true;
+  document.querySelector('[data-tab="shell"]').onclick = tab;
   el("shellBoot").onclick=()=>phoneAction("Read UPP ID",boot);
   el("load").onclick=()=>phoneAction("Load FIA",()=>load(el("choices").value));
   el("initPhone").onclick=()=>phoneAction("Initialize + load shell",async()=>{

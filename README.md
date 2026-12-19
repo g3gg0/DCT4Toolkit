@@ -101,7 +101,13 @@ Click **Take over** for up to five minutes. Other tabs see the owner, countdown,
 connection count and busy state. Results, trace events and errors go only
 to the requesting connection. Use **Release** to finish early.
 
-Reloading or disconnecting keeps the original deadline. When the same browser
+Control also ends after 30 seconds without a click in the controlling tab.
+Timer Trace jobs, including calibration and profiling, pause that idle timer.
+When a trace ends, the owner has another 30 seconds, subject to the original
+five-minute limit. The Session panel shows the idle countdown. Typing alone,
+background polling and clicks in other tabs do not reset it.
+
+Reloading or disconnecting keeps both deadlines. When the same browser
 returns, it recovers the loader state and the remaining time. If several tabs
 share a cookie, a single tab controls the phone. When that tab disconnects,
 another tab of the same session can resume once any pending job finishes.
@@ -121,7 +127,16 @@ does not erase phone memory or undo changes to the handset.
 
 ## Execute Thumb assembly
 
-Open **DCT4 Shell → Execute** after loading `u_shell_v5.fia` on UPP 1120.
+Open **DCT4 Shell → Execute**. Load `u_shell_v5.fia` on UPP 1120 to run code.
+The editor also works offline. Click an instruction or move the caret with the
+arrow keys to see its operand form and description. When the snippet assembles,
+the help box shows the RAM address and encoded bytes for that line. The byte
+count includes the automatic return. Editing never sends code to the phone.
+
+**Quick guide** explains ARMada notation, flags, labels, data and the return
+convention. **Reference** searches Thumb forms and directives by mnemonic,
+syntax or description. Both are available below the editor in local and server mode.
+
 Enter the initial R0–R7 values in hex. The example uses an `@loop` label,
 decimal immediates and a PC-relative load from an aligned `DD` word.
 With zeroed inputs it returns `0x00000030` in R0.

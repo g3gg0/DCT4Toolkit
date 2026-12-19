@@ -1,14 +1,17 @@
-main{grid-template-rows:minmax(0,1fr) var(--dock)}
-.remote,#identity,#clock{font:600 13px var(--mono);letter-spacing:.06em;color:var(--blue)}
-#clock{font-size:17px;color:var(--dim);margin-inline:8px}
-body.owned #clock,body.owned #control{color:var(--green)}
-body.owned #take{background:#263e53;color:#c3e6ff;border-color:#42759c}
-#take{min-width:110px}
-#owner,#identity,#ownership{overflow-wrap:anywhere}
-#shellState,#reason{display:block;color:var(--dim);padding:10px 15px}
-#shellMenu button{justify-content:flex-start}
-#choices{max-width:100%;min-width:min(270px,100%)}
-#dock{border-top:1px solid var(--line)}
-#notice{justify-content:space-between}
-#log span{overflow-wrap:anywhere}
-@media(max-width:740px){.remote{display:none}header .right{flex-wrap:wrap}#ownership{font-size:12px}#take{min-width:92px}}
+#identity, #clock { font: 600 13px var(--mono); letter-spacing: .06em; color: var(--blue); }
+#clock { font-size: 17px; color: var(--dim); margin-inline: 8px; }
+body.owned #clock, body.owned #control { color: var(--green); }
+#identity, #ownership { overflow-wrap: anywhere; }
+#reason { display: block; padding: 0 15px 12px; }
+#choices { max-width: 100%; min-width: min(270px, 100%); }
+#log span { overflow-wrap: anywhere; }
+/* The single shell tab leaves space for the full brand and session status. */
+@media (min-width: 741px) and (max-width: 980px)
+{
+    .brand b { display: inline; }
+    #ownership { display: flex; }
+}
+@media (max-width: 740px)
+{
+    header .right { flex-wrap: wrap; }
+}

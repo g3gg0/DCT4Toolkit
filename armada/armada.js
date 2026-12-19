@@ -563,6 +563,7 @@
         * @param {'be'|'le'} [options.endian='be']
         * @param {number} [options.origin=0]
         * @param {'normal'|'hex'|'gsc'|'trix'|'nrx'} [options.format='normal']
+        * @param {boolean} [options.listing] Retain parsed statements and byte offsets for editor feedback
         * @param {string} [options.patterns] Legacy patterns.txt contents for .LOC
         * @param {string} [options.patternsPath] Path to a pattern table
         */
@@ -668,7 +669,10 @@
                         highestPosition = Math.max(highestPosition, section.injectionOffset + section.bytes.length);
                     }
                 }
-                delete section.statements;
+                if (!config.listing)
+                {
+                    delete section.statements;
+                }
                 delete section.exported;
                 delete section.located;
                 delete section.injectionLine;
