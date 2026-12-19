@@ -7,10 +7,140 @@ let socket, lease = null, expires = 0, idleExpires = 0, pending, sequence = 0;
 const device = { get opened() { return !!lease; } };
 const io = {};
 
+// The shared toolbar supplies the play buttons. Only the server uses split
+// buttons because the local page has its own FIA library.
+const loaderMenu = el("loaderMenu");
+const loaderButtons = ["shellSecond", "shellThird"].map((id, stage) =>
+{
+    const main = el(id);
+    const caption = main.textContent.trim();
+    const group = document.createElement("div");
+    const arrow = document.createElement("button");
+    group.className = "loader-split";
+    arrow.className = "loader-arrow";
+    arrow.title = "Choose A" + stage + " loader";
+    arrow.setAttribute("aria-label", arrow.title);
+    arrow.setAttribute("aria-haspopup", "menu");
+    arrow.popoverTargetElement = loaderMenu;
+    arrow.setAttribute("aria-expanded", "false");
+    arrow.innerHTML = "<i>" + icon("down") + "</i>";
+    main.replaceWith(group);
+    group.append(main, arrow);
+
+    function select(name)
+    {
+        main.value = name || "";
+        button(id, name ? "A" + stage + " · " + name : caption);
+    }
+
+    main.onclick = () =>
+    {
+        if ((!main.disabled) && (loader?.stage === stage) && (main.value))
+        {
+            const name = main.value;
+            return phoneAction("Load " + name, () => load(name));
+        }
+    };
+    arrow.onclick = event =>
+    {
+        event.preventDefault();
+        if (loaderMenu.matches(":popover-open"))
+        {
+            loaderMenu.hidePopover();
+            return;
+        }
+        if ((arrow.disabled) || (loader?.stage !== stage))
+        {
+            return;
+        }
+        loaderMenu.replaceChildren();
+        for (const file of loader.choices)
+        {
+            const option = document.createElement("button");
+            option.setAttribute("role", "menuitemradio");
+            option.setAttribute("aria-checked", String(file.name === main.value));
+            option.textContent = file.name + (file.shell ? " · Shell" : "");
+            option.onclick = () =>
+            {
+                select(file.name);
+                loaderMenu.hidePopover();
+                main.focus();
+            };
+            loaderMenu.append(option);
+        }
+        const rect = group.getBoundingClientRect();
+        loaderMenu.style.minWidth = rect.width + "px";
+        loaderMenu.showPopover({ source: arrow });
+        arrow.setAttribute("aria-expanded", "true");
+        const left = Math.min(rect.left, innerWidth - loaderMenu.offsetWidth - 8);
+        const above = (rect.bottom + loaderMenu.offsetHeight + 8 > innerHeight) && (rect.top > innerHeight - rect.bottom);
+        loaderMenu.style.left = Math.max(8, left) + "px";
+        loaderMenu.style.top = (above ? rect.top - loaderMenu.offsetHeight - 4 : rect.bottom + 4) + "px";
+        loaderMenu.querySelector('[aria-checked="true"]').focus();
+    };
+
+    arrow.onkeydown = event =>
+    {
+        if ((event.key === "ArrowDown") || (event.key === "ArrowUp"))
+        {
+            event.preventDefault();
+            arrow.click();
+        }
+    };
+    return { main, arrow, select };
+});
+
+loaderMenu.addEventListener("toggle", () =>
+{
+    if (!loaderMenu.matches(":popover-open"))
+    {
+        for (const { arrow } of loaderButtons)
+        {
+            arrow.setAttribute("aria-expanded", "false");
+        }
+    }
+});
+loaderMenu.onkeydown = event =>
+{
+    const items = Array.from(loaderMenu.children);
+    const index = items.indexOf(document.activeElement);
+    const next = {
+        ArrowDown: (index + 1) % items.length,
+        ArrowUp: (index + items.length - 1) % items.length,
+        Home: 0,
+        End: items.length - 1
+    };
+    if (event.key === "Tab")
+    {
+        loaderMenu.hidePopover();
+    }
+    else if (Object.hasOwn(next, event.key))
+    {
+        event.preventDefault();
+        items[next[event.key]].focus();
+    }
+};
+function closeLoaderMenu()
+{
+    if (loaderMenu.matches(":popover-open"))
+    {
+        loaderMenu.hidePopover();
+    }
+}
+window.addEventListener("resize", closeLoaderMenu);
+el("content").addEventListener("scroll", closeLoaderMenu);
+
 function refresh() {
   const blocked = !lease || busy;
   el("shellBoot").disabled = el("initPhone").disabled = blocked;
-  el("choices").disabled = el("load").disabled = blocked || !el("choices").value;
+  for (const [stage, { main, arrow }] of loaderButtons.entries())
+  {
+      main.disabled = arrow.disabled = (blocked) || (loader?.stage !== stage) || (!main.value);
+  }
+  if (blocked)
+  {
+      closeLoaderMenu();
+  }
   shell.refresh();
 }
 function tab() {
@@ -167,12 +297,15 @@ function showPhone(state) {
   set("third",state?.third || "A1 pending");
   set("chips",state?.chips.map(c=>"CS "+fmt(c.address,2)+" · ID "+fmt(c.id)+" · Rev "+fmt(c.rev,2)+
     " · Sector "+fmt(c.sector,4)).join("\n") || "Available after A0.");
-  const list = state?.choices ?? [];
-  const picker = el("choices");
-  picker.replaceChildren(...list.map(f=>new Option(f.name+(f.shell?" · Shell":""),f.name)));
-  if (list.some(f=>f.shell)) picker.value = list.find(f=>f.shell).name;
-  set("reason",!state ? "Initialize automatically or select a loader after reading the UPP ID." :
-    state.stage===2 ? mode : list.length ? "Only compatible server loaders are listed." : "No matching loader.");
+  closeLoaderMenu();
+  const choices = state?.choices ?? [];
+  const selected = choices.find(file => file.shell) ?? choices[0];
+  loaderButtons[0].select(state?.stage === 0 ? selected?.name : state?.second);
+  loaderButtons[1].select(state?.stage === 1 ? selected?.name : state?.third);
+  if ((state?.stage < 2) && (!selected))
+  {
+      mode = "No compatible A" + state.stage + " loader";
+  }
   refresh();
 }
 async function phoneAction(title,fn,{retryLimit=0,stopped=()=>false,onRecovery}={}) {
@@ -222,7 +355,6 @@ window.addEventListener("DOMContentLoaded",()=>{
   el("take").onclick=()=>send({type:lease?"release":"take"});
   document.querySelector('[data-tab="shell"]').onclick = tab;
   el("shellBoot").onclick=()=>phoneAction("Read UPP ID",boot);
-  el("load").onclick=()=>phoneAction("Load FIA",()=>load(el("choices").value));
   el("initPhone").onclick=()=>phoneAction("Initialize + load shell",async()=>{
     await boot();
     if (loader.choices.length!==1) throw Error("Select the A0 loader manually");

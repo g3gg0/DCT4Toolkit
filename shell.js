@@ -264,9 +264,12 @@ const shell = (() => {
         : (loader ? "" : "Preview · ") +
             (profiles.get(id) ?? "UPP " + fmt(id, 4)),
     );
-    if (el("boot")) el("shellBoot").disabled = el("boot").disabled;
-    el("shellSecond").disabled = loader?.stage !== 0 || el("load").disabled;
-    el("shellThird").disabled = loader?.stage !== 1 || el("load").disabled;
+    if (el("boot"))
+    {
+        el("shellBoot").disabled = el("boot").disabled;
+        el("shellSecond").disabled = (loader?.stage !== 0) || (el("load").disabled);
+        el("shellThird").disabled = (loader?.stage !== 1) || (el("load").disabled);
+    }
     set("shellState", mode);
   }
   if (el("boot")) el("shellBoot").onclick = () => el("boot").click();
@@ -426,8 +429,19 @@ const shell = (() => {
   }
   el("cpIdentify").onclick = () => runCoprocessorProbe(false);
   el("cpScan").onclick = () => runCoprocessorProbe(true);
-  for (const key of ["shellSecond", "shellThird"])
-    el(key).onclick = () => { if (!el(key).disabled) return el("load").onclick(); };
+  if (el("load"))
+  {
+      for (const key of ["shellSecond", "shellThird"])
+      {
+          el(key).onclick = () =>
+          {
+              if (!el(key).disabled)
+              {
+                  return el("load").onclick();
+              }
+          };
+      }
+  }
   return {
     get page() {
       return page;

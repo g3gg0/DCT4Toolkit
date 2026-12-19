@@ -2,8 +2,37 @@
 #clock { font-size: 17px; color: var(--dim); margin-inline: 8px; }
 body.owned #clock, body.owned #control { color: var(--green); }
 #identity, #ownership { overflow-wrap: anywhere; }
-#reason { display: block; padding: 0 15px 12px; }
-#choices { max-width: 100%; min-width: min(270px, 100%); }
+.loader-split { display: inline-flex; max-width: 100%; }
+.loader-split > button:first-child { border-radius: 4px 0 0 4px; }
+.loader-arrow { border-radius: 0 4px 4px 0; padding: 0 6px; border-left: none; }
+.loader-arrow[aria-expanded=true] { border-color: var(--blue); background: #294860; }
+#loaderMenu
+{
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    max-width: calc(100vw - 16px);
+    max-height: min(45vh, 360px);
+    padding: 4px;
+    background: var(--panel);
+    border: 1px solid #485867;
+    border-radius: 5px;
+    box-shadow: 0 8px 22px #0007;
+    overflow-y: auto;
+}
+#loaderMenu button
+{
+    width: 100%;
+    justify-content: flex-start;
+    background: transparent;
+    border-color: transparent;
+    padding: 5px 12px 5px 6px;
+}
+#loaderMenu button::before { content: ""; width: 14px; }
+#loaderMenu [aria-checked=true]::before { content: "✓"; }
+#loaderMenu [aria-checked=true] { background: #263e53; color: var(--blue); }
+#loaderMenu button:hover, #loaderMenu button:focus-visible { background: #364350; }
+#loaderMenu button:focus-visible { outline-offset: -2px; }
 #log span { overflow-wrap: anywhere; }
 /* The single shell tab leaves space for the full brand and session status. */
 @media (min-width: 741px) and (max-width: 980px)
