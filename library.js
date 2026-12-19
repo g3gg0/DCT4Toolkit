@@ -282,6 +282,27 @@ el("load").onclick = () => {
   });
 };
 
+const fiaLibrary = el("fiaLibrary");
+const fiaResize = el("fiaResize");
+const setFiaHeight = (height) =>
+  fiaLibrary.style.setProperty("--fia-height", `${Math.max(0, height)}px`);
+let fiaDragStartY, fiaDragStartHeight;
+fiaResize.onpointerdown = (e) => {
+  if (e.button !== 0 || !e.isPrimary) return;
+  fiaDragStartY = e.clientY;
+  fiaDragStartHeight = fiaLibrary.offsetHeight;
+  fiaResize.setPointerCapture(e.pointerId);
+};
+fiaResize.onpointermove = (e) => {
+  if (fiaResize.hasPointerCapture(e.pointerId))
+    setFiaHeight(fiaDragStartHeight + e.clientY - fiaDragStartY);
+};
+fiaResize.onkeydown = (e) => {
+  if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+  e.preventDefault();
+  setFiaHeight(fiaLibrary.offsetHeight + (e.key === "ArrowDown" ? 24 : -24));
+};
+
 window.addEventListener("dragover", (e) => e.preventDefault());
 window.addEventListener("drop", (e) => {
   e.preventDefault();

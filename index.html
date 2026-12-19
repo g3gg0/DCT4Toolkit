@@ -479,7 +479,7 @@
                   aria-label="Search loaders"
                 />
               </div>
-              <div class="library">
+              <div id="fiaLibrary" class="library">
                 <select size="9" id="fia" aria-label="FIA loader"></select>
                 <div id="details">
                   <div id="fiaFileInfo"></div>
@@ -496,10 +496,12 @@
                   <div id="fiaHash"></div>
                 </div>
               </div>
-              <div data-view="phoneOnly" class="toolbar">
-                <button id="load" class="primary" data-icon="play">
+              <div class="toolbar libraryToolbar">
+                <button id="load" data-view="phoneOnly" class="primary" data-icon="play">
                   Load A0</button
-                ><small id="hint"></small>
+                ><small id="hint" data-view="phoneOnly"></small>
+                <button id="fiaResize" type="button" aria-controls="fiaLibrary"
+                  aria-label="Resize FIA library" title="Drag or use Up and Down to resize the FIA library"></button>
               </div>
             </section>
           </div>
