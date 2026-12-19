@@ -34,7 +34,7 @@ function createService({phone=new Phone(),now,origin}={}) {
   const wss = new WebSocketServer({noServer:true,maxPayload:16384,perMessageDeflate:false});
   server.on("upgrade",(req,socket,head)=>{
     const session=browserSession(req);
-    if (!session || req.url!=="/phone" || req.headers.origin !== (origin || "http://"+req.headers.host)) {
+    if (!session || req.url!=="/phone") {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
     }
